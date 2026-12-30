@@ -1,6 +1,6 @@
 PLUGIN_NAME := three_synth
 PLUGIN_SOURCES := src/three_synth.cpp src/voice_controller.cpp src/fx_rack.cpp \
-	src/vector_voice.cpp src/strata_voice.cpp
+	src/vector_voice.cpp src/strata_voice.cpp src/halyard_voice.cpp
 
 UNAME_S := $(shell uname -s)
 TARGET ?= hardware
@@ -45,7 +45,8 @@ DEPS := $(OBJECTS:.o=.d)
 
 CORE_DSP_TEST := build/unit/core_dsp_test
 VECTOR_STRATA_TEST := build/unit/vector_strata_test
-UNIT_TESTS := $(CORE_DSP_TEST) $(VECTOR_STRATA_TEST)
+HALYARD_TEST := build/unit/halyard_voice_test
+UNIT_TESTS := $(CORE_DSP_TEST) $(VECTOR_STRATA_TEST) $(HALYARD_TEST)
 
 all: $(OUTPUT)
 
@@ -76,9 +77,16 @@ $(VECTOR_STRATA_TEST): tests/vector_strata_test.cpp src/dsp_common.h src/voice_c
 		-fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc \
 		tests/vector_strata_test.cpp src/vector_voice.cpp src/strata_voice.cpp -o $@
 
+$(HALYARD_TEST): tests/halyard_voice_test.cpp src/dsp_common.h src/voice_controller.h src/halyard_voice.h src/halyard_voice.cpp
+	@mkdir -p $(@D)
+	$(NATIVE_CXX) -std=c++11 -O1 -g $(COMMON_WARNINGS) -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc \
+		tests/halyard_voice_test.cpp src/halyard_voice.cpp -o $@
+
 unit: $(UNIT_TESTS)
 	ASAN_OPTIONS=detect_leaks=0 $(CORE_DSP_TEST)
 	ASAN_OPTIONS=detect_leaks=0 $(VECTOR_STRATA_TEST)
+	ASAN_OPTIONS=detect_leaks=0 $(HALYARD_TEST)
 
 inspect: hardware
 	$(PYTHON) scripts/inspect_elf.py $(ARM_READELF) $(ARM_NM) plugins/$(PLUGIN_NAME).o
