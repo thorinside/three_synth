@@ -10,7 +10,11 @@ ARM_CXX ?= arm-none-eabi-g++
 ARM_NM ?= arm-none-eabi-nm
 ARM_READELF ?= arm-none-eabi-readelf
 ARM_SIZE ?= arm-none-eabi-size
+ifeq ($(UNAME_S),Darwin)
 NATIVE_CXX ?= clang++
+else
+NATIVE_CXX ?= g++
+endif
 
 COMMON_WARNINGS := -Wall -Wextra -Wshadow -Wconversion -Wsign-conversion -Werror
 COMMON_FLAGS := -std=c++11 -fPIC -ffunction-sections -fdata-sections \
@@ -40,6 +44,7 @@ $(error Unknown TARGET '$(TARGET)'; expected hardware or test)
 endif
 
 OUTPUT := plugins/$(PLUGIN_NAME).$(EXT)
+PACKAGE_ZIP := build/$(PLUGIN_NAME).zip
 OBJECTS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(PLUGIN_SOURCES))
 DEPS := $(OBJECTS:.o=.d)
 
@@ -107,6 +112,12 @@ unit: $(UNIT_TESTS)
 presets:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/generate_presets.py --starter --out-dir presets
 
+package: hardware
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/package_release.py \
+		--plugin plugins/$(PLUGIN_NAME).o \
+		--presets-dir presets \
+		--output $(PACKAGE_ZIP)
+
 inspect: hardware
 	$(PYTHON) scripts/inspect_elf.py $(ARM_READELF) $(ARM_NM) plugins/$(PLUGIN_NAME).o
 
@@ -126,4 +137,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all hardware test unit presets inspect size static-analysis ci clean
+.PHONY: all hardware test unit presets package inspect size static-analysis ci clean

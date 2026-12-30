@@ -61,6 +61,12 @@ class PresetGeneratorTest(unittest.TestCase):
             e for e in gp.catalog() if (e[0], e[1]) in gp.STARTER_PRESETS
         ]
         self.assertEqual(len(starter_entries), 6)
+        expected_fnames = {fname for _, _, fname, _ in starter_entries}
+        disk_fnames = {
+            f for f in os.listdir(presets_dir)
+            if not f.startswith(".") and f.endswith(".json")
+        }
+        self.assertEqual(disk_fnames, expected_fnames)
         for _, _, fname, expected_doc in starter_entries:
             path = os.path.join(presets_dir, fname)
             self.assertTrue(os.path.isfile(path), f"Missing starter preset {path}")
