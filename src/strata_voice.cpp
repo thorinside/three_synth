@@ -151,6 +151,15 @@ void StrataVoice::syncOnActivate(const NoteControl& nc) {
     sat_.reset();
     for (int i = 0; i < kBTapBufLen; ++i)
         bTapBuf_[i] = 0.0f;
+    smoothTuneBCents_ = clampf(params_.tuneBSemis, -24.0f, 24.0f) * 100.0f;
+    smoothMix_ = clampf(params_.mixAB, 0.0f, 1.0f);
+    smoothSub_ = clampf(params_.subLevel, 0.0f, 1.0f);
+    smoothNoise_ = clampf(params_.noiseLevel, 0.0f, 1.0f) * 0.6f;
+    smoothCutoff_ = clampf(params_.cutoffHz, 45.0f, 15000.0f);
+    smoothResDb_ = clampf(params_.resDb, 0.0f, 19.0f);
+    smoothEnvCents_ = clampf(params_.envOct, -4.0f, 6.0f) * 1200.0f;
+    smoothPreDrive_ = 0.84f + clampf(params_.drive, 0.0f, 1.0f) * 4.6f;
+    smoothEchoSend_ = clampf(params_.echoMix, 0.0f, 1.0f) * 0.84f;
     currentFreqHz_ = midiToHz(nc.midiPitch);
     keyCv_ = (nc.midiPitch - 48.0f) * (1.0f / 36.0f);
     accentSmooth_ = clampf(nc.accent, 0.0f, 1.0f);

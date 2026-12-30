@@ -620,6 +620,260 @@ static void testAccentThresholdAcrossAllEngines(const _NT_factory* factory,
     }
 }
 
+static void testEngineSwitchClickSafety(const _NT_factory* factory,
+                                        const _NT_algorithmMemoryPtrs& ptrs,
+                                        const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const float sr = 48000.0f;
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    auto configureAllThreeSine = [&](_NT_algorithm* alg, std::vector<int16_t>& vals,
+                                     bool distinctOctaves) {
+        configureCleanSinePatch(factory, alg, vals, kEngineVector, 0);
+        configureCleanSinePatch(factory, alg, vals, kEngineHalyard, 0);
+        configureCleanSinePatch(factory, alg, vals, kEngineStrata, 0);
+        if (distinctOctaves) {
+            // Distinct pitches on MIDI 48: Vector=130.8 Hz (8'), Halyard=261.6 Hz (4'), Strata=392.0 Hz (+19 st)
+            vals[kParamVOctA] = 2; // 8' -> 130.81 Hz
+            factory->parameterChanged(alg, kParamVOctA);
+            vals[kParamHO1Oct] = 3; // 4' -> 261.63 Hz
+            factory->parameterChanged(alg, kParamHO1Oct);
+            vals[kParamSWaveB] = 3; // Sine
+            vals[kParamSMixAB] = 100;
+            vals[kParamSTuneB] = 1900; // +19 st -> 392.00 Hz
+            factory->parameterChanged(alg, kParamSWaveB);
+            factory->parameterChanged(alg, kParamSMixAB);
+            factory->parameterChanged(alg, kParamSTuneB);
+        }
+    };
+
+    // 1. All 6 directed engine pairs on a held low sine note at Volume=100 across 40 switch phases
+    for (int fromEng = 0; fromEng < kNumEngines; ++fromEng) {
+        for (int toEng = 0; toEng < kNumEngines; ++toEng) {
+            if (fromEng == toEng)
+                continue;
+
+            float worstSteadyStep = 0.0f;
+            float worstSwitchBoundaryJump = 0.0f;
+            float worstFadeStep = 0.0f;
+
+            for (int phaseIdx = 0; phaseIdx < 40; ++phaseIdx) {
+                std::vector<int16_t> vals;
+                _NT_algorithm* alg = nullptr;
+                initFreshPlugin(factory, ptrs, req, vals, alg);
+                configureAllThreeSine(alg, vals, false);
+                vals[kParamEngine] = static_cast<int16_t>(fromEng);
+                factory->parameterChanged(alg, kParamEngine);
+
+                factory->midiMessage(alg, 0x90, 48, 127); // C3 = 130.81 Hz
+
+                const int settleBlocks = 120 + phaseIdx; // vary switch phase across wave cycle
+                float prevL = 0.0f;
+                for (int b = 0; b < settleBlocks; ++b) {
+                    memset(bus.data(), 0, bus.size() * sizeof(float));
+                    factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        if (b >= 60 && (b > 60 || f > 0)) {
+                            const float d = fabsf(l - prevL);
+                            if (d > worstSteadyStep)
+                                worstSteadyStep = d;
+                        }
+                        prevL = l;
+                    }
+                }
+
+                // Switch engine
+                vals[kParamEngine] = static_cast<int16_t>(toEng);
+                factory->parameterChanged(alg, kParamEngine);
+
+                for (int b = 0; b < 40; ++b) { // 20 ms covering full 12 ms fade + settle
+                    memset(bus.data(), 0, bus.size() * sizeof(float));
+                    factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        const float d = fabsf(l - prevL);
+                        if (b == 0 && f == 0 && d > worstSwitchBoundaryJump)
+                            worstSwitchBoundaryJump = d;
+                        if (d > worstFadeStep)
+                            worstFadeStep = d;
+                        prevL = l;
+                    }
+                }
+            }
+            // Boundary step must match steady-state step (old bug jumped 0.419-1.308 V!)
+            assert(worstSwitchBoundaryJump <= worstSteadyStep * 1.35f + 0.005f);
+            assert(worstFadeStep < 0.12f);
+        }
+    }
+
+    // 2. Second engine change 3 ms into an active crossfade: zero jump & lands on final engine
+    const int sequences[][3] = {
+        { kEngineVector, kEngineHalyard, kEngineVector }, // switch back mid-fade
+        { kEngineHalyard, kEngineStrata, kEngineHalyard },
+        { kEngineStrata, kEngineVector, kEngineStrata },
+        { kEngineVector, kEngineHalyard, kEngineStrata }, // switch onward mid-fade
+        { kEngineHalyard, kEngineVector, kEngineStrata },
+        { kEngineStrata, kEngineHalyard, kEngineVector },
+    };
+    const float expectedEngHz[kNumEngines] = { 130.81f, 261.63f, 392.00f };
+
+    for (size_t s = 0; s < sizeof(sequences) / sizeof(sequences[0]); ++s) {
+        const int e0 = sequences[s][0];
+        const int e1 = sequences[s][1];
+        const int e2 = sequences[s][2];
+
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureAllThreeSine(alg, vals, true);
+        vals[kParamEngine] = static_cast<int16_t>(e0);
+        factory->parameterChanged(alg, kParamEngine);
+
+        factory->midiMessage(alg, 0x90, 48, 127);
+        float prevL = 0.0f;
+        for (int b = 0; b < 120; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            prevL = bus[busIdx(12, nf, nf - 1)];
+        }
+
+        // First switch e0 -> e1
+        vals[kParamEngine] = static_cast<int16_t>(e1);
+        factory->parameterChanged(alg, kParamEngine);
+
+        float maxDoubleSwitchStep = 0.0f;
+        for (int b = 0; b < 6; ++b) { // 3 ms into 12 ms fade
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float l = bus[busIdx(12, nf, f)];
+                const float d = fabsf(l - prevL);
+                if (d > maxDoubleSwitchStep)
+                    maxDoubleSwitchStep = d;
+                prevL = l;
+            }
+        }
+
+        // Second switch e1 -> e2 mid-fade
+        vals[kParamEngine] = static_cast<int16_t>(e2);
+        factory->parameterChanged(alg, kParamEngine);
+
+        std::vector<float> finalCapture;
+        for (int b = 0; b < 240; ++b) { // 120 ms (covers both fades + steady capture)
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float l = bus[busIdx(12, nf, f)];
+                const float d = fabsf(l - prevL);
+                if (d > maxDoubleSwitchStep)
+                    maxDoubleSwitchStep = d;
+                prevL = l;
+                if (b >= 120)
+                    finalCapture.push_back(l);
+            }
+        }
+        // Old code jumped 1.1-2.0 V here; with deferred fade + limiter crossfade max step is tiny
+        assert(maxDoubleSwitchStep < 0.25f);
+        // Must land cleanly on the last selected engine e2
+        const float finalFreq = measureDominantFreq(finalCapture, 0, finalCapture.size(), sr);
+        assert(fabsf(finalFreq - expectedEngHz[e2]) / expectedEngHz[e2] < 0.015f);
+    }
+
+    // 3. Delay and reverb tails keep a continuous level across a switch (Halyard -> Strata/Vector)
+    const int tailTargets[] = { kEngineStrata, kEngineVector };
+    for (int t = 0; t < 2; ++t) {
+        for (int matchDelayTime = 0; matchDelayTime < 2; ++matchDelayTime) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureAllThreeSine(alg, vals, false);
+            vals[kParamEngine] = kEngineHalyard;
+            vals[kParamHTrim] = 250;        // hot FX tail (~1.5-2.5 V) to stress limiter transition
+            vals[kParamHE2Release] = 0;     // fast 10 ms release so voice drops out quickly
+            vals[kParamHDelayTime] = 100;   // 100 ms echo
+            vals[kParamHDelayFb] = 65;      // 65% feedback
+            vals[kParamHDelayMix] = 75;     // strong delay tail
+            vals[kParamHRevDecay] = 700;    // long reverb tail
+            vals[kParamHRevMix] = 80;       // strong reverb tail
+            if (matchDelayTime != 0) {
+                vals[kParamSEchoTime] = 100;
+                vals[kParamVEchoTime] = 100;
+                factory->parameterChanged(alg, kParamSEchoTime);
+                factory->parameterChanged(alg, kParamVEchoTime);
+            }
+            factory->parameterChanged(alg, kParamEngine);
+            factory->parameterChanged(alg, kParamHTrim);
+            factory->parameterChanged(alg, kParamHE2Release);
+            factory->parameterChanged(alg, kParamHDelayTime);
+            factory->parameterChanged(alg, kParamHDelayFb);
+            factory->parameterChanged(alg, kParamHDelayMix);
+            factory->parameterChanged(alg, kParamHRevDecay);
+            factory->parameterChanged(alg, kParamHRevMix);
+
+            // Play a 120 ms note, then release and let dry voice silence while FX tail rings
+            factory->midiMessage(alg, 0x90, 48, 127);
+            for (int b = 0; b < 240; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            factory->midiMessage(alg, 0x80, 48, 0);
+
+            float prevL = 0.0f;
+            float preTailMaxStep = 0.0f;
+            double preTailEnergy = 0.0;
+            for (int b = 0; b < 240; ++b) { // 120 ms into tail
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = bus[busIdx(12, nf, f)];
+                    if (b >= 180) {
+                        const float d = fabsf(l - prevL);
+                        if (d > preTailMaxStep)
+                            preTailMaxStep = d;
+                        preTailEnergy += static_cast<double>(l) * static_cast<double>(l);
+                    }
+                    prevL = l;
+                }
+            }
+            const float preTailRms = sqrtf(static_cast<float>(preTailEnergy / (60.0 * nf)));
+            assert(preTailRms > 0.5f);
+
+            // Switch away from Halyard mid-tail
+            vals[kParamEngine] = static_cast<int16_t>(tailTargets[t]);
+            factory->parameterChanged(alg, kParamEngine);
+
+            float switchBoundaryJump = 0.0f;
+            float postTailMaxStep = 0.0f;
+            double postTailEnergy = 0.0;
+            for (int b = 0; b < 60; ++b) { // 30 ms across fade & post-fade tail
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = bus[busIdx(12, nf, f)];
+                    const float d = fabsf(l - prevL);
+                    if (b == 0 && f == 0)
+                        switchBoundaryJump = d;
+                    if (d > postTailMaxStep)
+                        postTailMaxStep = d;
+                    postTailEnergy += static_cast<double>(l) * static_cast<double>(l);
+                    prevL = l;
+                }
+            }
+            const float postTailRms = sqrtf(static_cast<float>(postTailEnergy / (60.0 * nf)));
+            assert(postTailRms > 0.3f);
+            assert(switchBoundaryJump <= preTailMaxStep * 1.5f + 0.02f);
+            if (matchDelayTime != 0) {
+                assert(postTailMaxStep <= preTailMaxStep * 1.8f + 0.03f);
+            } else {
+                // Allow gentle Doppler slope increase during 45 ms delay-time slew, still no click
+                assert(postTailMaxStep < 0.35f);
+            }
+        }
+    }
+}
+
 int main() {
     assert(pluginEntry(kNT_selector_version, 0) == kNT_apiVersion13);
     assert(pluginEntry(kNT_selector_numFactories, 0) == 1);
@@ -856,18 +1110,30 @@ int main() {
         vals[kParamVelModCv] = 0;
     }
 
-    // 10,000 engine switches stress test: bounded finite output, zero NaN/Inf/spikes
+    // 10,000 engine switches stress test: bounded finite output, zero NaN/Inf/clicks
     {
-        factory->midiMessage(alg, 0x90, 52, 100);
+        std::vector<int16_t> swVals;
+        _NT_algorithm* swAlg = nullptr;
+        initFreshPlugin(factory, ptrs, req, swVals, swAlg);
+        configureCleanSinePatch(factory, swAlg, swVals, kEngineVector, 0);
+        configureCleanSinePatch(factory, swAlg, swVals, kEngineHalyard, 0);
+        configureCleanSinePatch(factory, swAlg, swVals, kEngineStrata, 0);
+        factory->midiMessage(swAlg, 0x90, 52, 100);
         const size_t nf = 4;
         std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+        // Settle initial note attack before measuring switch continuity
         float prevL = 0.0f;
+        for (int b = 0; b < 200; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(swAlg, bus.data(), 1);
+            prevL = bus[busIdx(12, nf, nf - 1)];
+        }
         float maxStepDiff = 0.0f;
         for (int sw = 0; sw < 10000; ++sw) {
-            vals[kParamEngine] = static_cast<int16_t>(sw % 3);
-            factory->parameterChanged(alg, kParamEngine);
+            swVals[kParamEngine] = static_cast<int16_t>(sw % 3);
+            factory->parameterChanged(swAlg, kParamEngine);
             memset(bus.data(), 0, bus.size() * sizeof(float));
-            factory->step(alg, bus.data(), 1);
+            factory->step(swAlg, bus.data(), 1);
             for (size_t f = 0; f < nf; ++f) {
                 const float l = bus[busIdx(12, nf, f)];
                 const float rOut = bus[busIdx(13, nf, f)];
@@ -879,13 +1145,15 @@ int main() {
                 prevL = l;
             }
         }
-        assert(maxStepDiff < 5.0f);
+        // Tight continuity bound (old code produced >1.0 V jumps during rapid switching)
+        assert(maxStepDiff < 0.15f);
     }
 
     testHeldGateGlideAndHalyardPitchBend(factory, ptrs, req);
     testSameBlockMidiNoteOnOff(factory, ptrs, req);
     testMidiReleasePitchWithPitchCvTranspose(factory, ptrs, req);
     testAccentThresholdAcrossAllEngines(factory, ptrs, req);
+    testEngineSwitchClickSafety(factory, ptrs, req);
 
     free(dram);
     free(sram);

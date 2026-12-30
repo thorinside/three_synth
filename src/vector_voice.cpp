@@ -130,6 +130,15 @@ void VectorVoice::hardSilence() {
 void VectorVoice::syncOnActivate(const NoteControl& nc) {
     filter_.reset();
     sat_.reset();
+    smoothLevelA_ = clampf(params_.levelA, 0.0f, 100.0f) * 0.0065f;
+    smoothLevelB_ = clampf(params_.levelB, 0.0f, 100.0f) * 0.0065f;
+    smoothCutoff_ = clampf(params_.cutoffHz, 42.0f, 15000.0f);
+    smoothRes_ = clampf(params_.resonance, 0.0f, 100.0f);
+    const float driveNorm = clampf(params_.drive, 0.0f, 100.0f);
+    smoothDrivePush_ = 0.55f * powf(6.0f, driveNorm * 0.01f);
+    smoothDrivePost_ = 1.0f / (1.0f + driveNorm * 0.006f);
+    smoothLfoDepth_ = clampf(params_.lfoDepthPct, 0.0f, 100.0f) * 0.01f;
+    smoothEchoMix_ = clampf(params_.echoMixPct, 0.0f, 85.0f) * 0.01f;
     noteCents_ = (nc.midiPitch - 69.0f) * 100.0f;
     keyCv_ = clampf((nc.midiPitch - 48.0f) * (1.0f / 24.0f), -1.0f, 1.0f);
     accentSmooth_ = clampf(nc.accent, 0.0f, 1.0f);

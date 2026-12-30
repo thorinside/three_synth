@@ -403,6 +403,7 @@ struct ThreeAlgorithm : public _NT_algorithm {
           volumeSmooth(0.7f),
           volumeSmoothCoeff(tauToCoeff(0.012f, sr)),
           fxDirty(true),
+          hasStepped(false),
           lastNote(),
           pageSet() {
         parameters = kParameters;
@@ -443,6 +444,7 @@ struct ThreeAlgorithm : public _NT_algorithm {
     float volumeSmooth;
     float volumeSmoothCoeff;
     bool fxDirty;
+    bool hasStepped;
 
     NoteControl lastNote;
     DcBlocker outDcL;
@@ -1043,16 +1045,38 @@ static void step(_NT_algorithm* self, float* busFrames, int numFramesBy4) {
 
     const bool hardSilence = alg->controller.consumeHardSilenceFlag();
 
-    // Handle engine switch at block start with 12 ms click-safe crossfade; preserve FX tails
-    if (alg->pendingEngine != alg->activeEngine) {
-        alg->fadingFromEngine = hardSilence ? -1 : alg->activeEngine;
-        alg->activeEngine = alg->pendingEngine;
-        alg->fadeProgress = hardSilence ? 1.0f : 0.0f;
-        if (hardSilence) {
-            alg->lastNote.gate = false;
-            alg->lastNote.retrigger = false;
-            alg->lastNote.legatoChange = false;
+    // Handle hard panic (CC 120 / System Reset 0xFF) first, cancelling any active crossfade
+    if (hardSilence) {
+        alg->fadingFromEngine = -1;
+        alg->fadeProgress = 1.0f;
+        if (alg->pendingEngine != alg->activeEngine) {
+            alg->activeEngine = alg->pendingEngine;
+            alg->fxDirty = true;
         }
+        alg->lastNote.gate = false;
+        alg->lastNote.retrigger = false;
+        alg->lastNote.legatoChange = false;
+        alg->vectorVoice.hardSilence();
+        alg->halyardVoice.hardSilence();
+        alg->strataVoice.hardSilence();
+        alg->fxRack.clear();
+    } else if (!alg->hasStepped) {
+        // First audio block after construct/preset load: apply selected engine and snap smoothers.
+        alg->activeEngine = alg->pendingEngine;
+        alg->fadingFromEngine = -1;
+        alg->fadeProgress = 1.0f;
+        if (alg->activeEngine == kEngineVector)
+            alg->vectorVoice.syncOnActivate(alg->lastNote);
+        else if (alg->activeEngine == kEngineHalyard)
+            alg->halyardVoice.syncOnActivate(alg->lastNote);
+        else
+            alg->strataVoice.syncOnActivate(alg->lastNote);
+        alg->fxDirty = true;
+    } else if (alg->fadingFromEngine < 0 && alg->pendingEngine != alg->activeEngine) {
+        // Start a 12 ms click-safe crossfade once any previous crossfade completes; preserve FX tails.
+        alg->fadingFromEngine = alg->activeEngine;
+        alg->activeEngine = alg->pendingEngine;
+        alg->fadeProgress = 0.0f;
         if (alg->activeEngine == kEngineVector)
             alg->vectorVoice.syncOnActivate(alg->lastNote);
         else if (alg->activeEngine == kEngineHalyard)
@@ -1062,16 +1086,7 @@ static void step(_NT_algorithm* self, float* busFrames, int numFramesBy4) {
         alg->fxDirty = true;
     }
 
-    // Handle hard panic (CC 120 / System Reset 0xFF) after any same-block engine switch
-    if (hardSilence) {
-        alg->lastNote.gate = false;
-        alg->lastNote.retrigger = false;
-        alg->lastNote.legatoChange = false;
-        alg->vectorVoice.hardSilence();
-        alg->halyardVoice.hardSilence();
-        alg->strataVoice.hardSilence();
-        alg->fxRack.clear();
-    }
+    alg->hasStepped = true;
 
     if (alg->fxDirty) {
         pushFxSettings(alg, alg->activeEngine);
@@ -1132,25 +1147,25 @@ static void step(_NT_algorithm* self, float* busFrames, int numFramesBy4) {
 
         renderEngineSample(alg, alg->activeEngine, nc, dryL, dryR, delaySend, delayModSec);
 
-        if (alg->fadingFromEngine >= 0) {
+        const int fadeFrom = alg->fadingFromEngine;
+        float wNew = 1.0f;
+        float wOld = 0.0f;
+        if (fadeFrom >= 0) {
+            // Smoothstep (C1 zero-slope endpoints) keeps switch start/end strictly continuous
+            const float p = clampf(alg->fadeProgress, 0.0f, 1.0f);
+            wNew = p * p * (3.0f - 2.0f * p);
+            wOld = 1.0f - wNew;
+
             float oldL = 0.0f;
             float oldR = 0.0f;
             float oldSend = 0.0f;
             float oldMod = 0.0f;
-            renderEngineSample(alg, alg->fadingFromEngine, nc, oldL, oldR, oldSend, oldMod);
+            renderEngineSample(alg, fadeFrom, nc, oldL, oldR, oldSend, oldMod);
 
-            const float wNew = alg->fadeProgress;
-            const float wOld = 1.0f - wNew;
             dryL = oldL * wOld + dryL * wNew;
             dryR = oldR * wOld + dryR * wNew;
             delaySend = oldSend * wOld + delaySend * wNew;
             delayModSec = oldMod * wOld + delayModSec * wNew;
-
-            alg->fadeProgress += alg->fadeStep;
-            if (alg->fadeProgress >= 1.0f) {
-                alg->fadeProgress = 1.0f;
-                alg->fadingFromEngine = -1;
-            }
         }
 
         float fxL = 0.0f;
@@ -1158,8 +1173,22 @@ static void step(_NT_algorithm* self, float* busFrames, int numFramesBy4) {
         alg->fxRack.processSampleWithSend(dryL, dryR, delaySend, delayModSec, fxL, fxR);
 
         alg->volumeSmooth += alg->volumeSmoothCoeff * (alg->volumeTarget - alg->volumeSmooth);
-        const float limL = applyEngineLimiter(alg->activeEngine, fxL);
-        const float limR = applyEngineLimiter(alg->activeEngine, fxR);
+        float limL = applyEngineLimiter(alg->activeEngine, fxL);
+        float limR = applyEngineLimiter(alg->activeEngine, fxR);
+        if (fadeFrom >= 0) {
+            // Crossfade the per-engine limiter output with the same weight so neither dry audio
+            // nor shared delay/reverb tails step in level at the switch boundary.
+            const float oldLimL = applyEngineLimiter(fadeFrom, fxL);
+            const float oldLimR = applyEngineLimiter(fadeFrom, fxR);
+            limL = oldLimL * wOld + limL * wNew;
+            limR = oldLimR * wOld + limR * wNew;
+
+            alg->fadeProgress += alg->fadeStep;
+            if (alg->fadeProgress >= 1.0f) {
+                alg->fadeProgress = 1.0f;
+                alg->fadingFromEngine = -1;
+            }
+        }
 
         // Scale normalized audio [-1, +1] to Eurorack +-5 V nominal ceiling
         const float outSampleL = clampf(

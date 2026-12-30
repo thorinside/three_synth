@@ -258,6 +258,24 @@ void HalyardVoice::syncOnActivate(const NoteControl& nc) {
     satPost_.reset();
     for (int i = 0; i < kNumOutputs; ++i)
         prevOut_[i] = 0.0f;
+    smoothPw1_ = clampf(params_.pw1, 0.0f, 1.0f);
+    smoothPw2_ = clampf(params_.pw2, 0.0f, 1.0f);
+    const float m1 = clampf(params_.mixVco1, 0.0f, 1.0f);
+    const float m2 = clampf(params_.mixVco2, 0.0f, 1.0f);
+    const float ms = clampf(params_.mixSub, 0.0f, 1.0f);
+    const float mn = clampf(params_.mixNoise, 0.0f, 1.0f);
+    const float mr = clampf(params_.mixRing, 0.0f, 1.0f);
+    smoothM1_ = m1 * m1;
+    smoothM2_ = m2 * m2;
+    smoothMs_ = ms * ms;
+    smoothMn_ = mn * mn;
+    smoothMr_ = mr * mr;
+    smoothDrive_ = clampf(params_.drive, 0.0f, 1.0f);
+    smoothCutoff_ = clampf(params_.cutoffHz, 20.0f, 18000.0f);
+    smoothRes_ = clampf(params_.resonance, 0.0f, 1.0f);
+    smoothFenv_ = clampf(params_.filterEnv, -1.0f, 1.0f);
+    smoothFkey_ = clampf(params_.keyTrack, 0.0f, 1.0f);
+    smoothTrim_ = clampf(params_.trim, 0.05f, 4.0f);
     pitchCents_ = (nc.midiPitch - 60.0f) * 100.0f;
     pitchTargetCents_ = pitchCents_;
     pitchGlideActive_ = false;
