@@ -237,6 +237,107 @@ static void testVectorDetachedVsTiedGlide() {
     assert(fabsf(detachedRms - refRms) / refRms < 0.02f);
 }
 
+static void testVectorLateSettlingAndNoisyDetachedCv() {
+    const float rates[] = { 48000.0f, 96000.0f };
+    for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+        const float sr = rates[r];
+        const int srScale = static_cast<int>(sr / 48000.0f + 0.5f);
+
+        VectorVoice voice;
+        VectorParams p;
+        p.waveA = 3; // Sine
+        p.octA = 2;  // 8'
+        p.levelA = 100.0f;
+        p.levelB = 0.0f;
+        p.cutoffHz = 15000.0f;
+        p.resonance = 0.0f;
+        p.drive = 0.0f;
+        p.attackMs = 2.0f;
+        p.decayMs = 40.0f;
+        p.sustainPct = 100.0f;
+        p.releaseMs = 40.0f;
+        p.glideMs = 400.0f;
+        for (int i = 0; i < 8; ++i)
+            p.routes[i].src = 0;
+
+        // 1. Late Pitch CV (24 samples at 48 kHz / 48 samples at 96 kHz = 0.5 ms) + +-0.5 mV noise
+        voice.reset(sr);
+        voice.setParams(p);
+
+        NoteControl nc = {};
+        nc.midiPitch = 60.0f;
+        nc.gate = true;
+        nc.retrigger = true;
+        VectorVoiceOutput out;
+        for (int i = 0; i < 4800 * srScale; ++i) {
+            voice.processSample(nc, out);
+            nc.retrigger = false;
+        }
+        nc.gate = false;
+        for (int i = 0; i < 4800 * srScale; ++i)
+            voice.processSample(nc, out);
+
+        // Retrigger with pitch arriving 0.5 ms late and alternating +-0.5 mV (+-0.006 st) noise
+        const int delaySamples = 24 * srScale;
+        const int capLen = 1440 * srScale; // 30 ms
+        float buf[2880];
+        nc.gate = true;
+        nc.retrigger = true;
+        for (int i = 0; i < capLen; ++i) {
+            const float noiseSemis = ((i & 1) ? 0.0005f : -0.0005f) * 12.0f;
+            nc.midiPitch = ((i >= delaySamples) ? 72.0f : 60.0f) + noiseSemis;
+            voice.processSample(nc, out);
+            nc.retrigger = false;
+            buf[i] = out.dry;
+        }
+        const float lateNoisyFreq = measureZeroCrossingFreq(
+            buf, 480 * srScale, 960 * srScale, sr);
+        assert(fabsf(lateNoisyFreq - 523.25f) / 523.25f < 0.005f);
+
+        // 2. Shared 50 us one-pole settle on both Pitch CV and Gate CV
+        voice.reset(sr);
+        voice.setParams(p);
+        const float rcCoeff = 1.0f - expf(-1.0f / (50.0e-6f * sr));
+        float filtPitchV = 1.0f;
+        float filtGateV = 5.0f;
+        bool gateHigh = false;
+        for (int i = 0; i < 4800 * srScale; ++i) {
+            filtPitchV += rcCoeff * (1.0f - filtPitchV);
+            filtGateV += rcCoeff * (5.0f - filtGateV);
+            const bool nextHigh = gateHigh ? (filtGateV >= 1.0f) : (filtGateV > 1.5f);
+            nc.retrigger = nextHigh && !gateHigh;
+            gateHigh = nextHigh;
+            nc.gate = gateHigh;
+            nc.midiPitch = 48.0f + filtPitchV * 12.0f;
+            voice.processSample(nc, out);
+        }
+        for (int i = 0; i < 4800 * srScale; ++i) {
+            filtPitchV += rcCoeff * (1.0f - filtPitchV);
+            filtGateV += rcCoeff * (0.0f - filtGateV);
+            const bool nextHigh = gateHigh ? (filtGateV >= 1.0f) : (filtGateV > 1.5f);
+            nc.retrigger = nextHigh && !gateHigh;
+            gateHigh = nextHigh;
+            nc.gate = gateHigh;
+            nc.midiPitch = 48.0f + filtPitchV * 12.0f;
+            voice.processSample(nc, out);
+        }
+        for (int i = 0; i < capLen; ++i) {
+            filtPitchV += rcCoeff * (2.0f - filtPitchV);
+            filtGateV += rcCoeff * (5.0f - filtGateV);
+            const bool nextHigh = gateHigh ? (filtGateV >= 1.0f) : (filtGateV > 1.5f);
+            nc.retrigger = nextHigh && !gateHigh;
+            gateHigh = nextHigh;
+            nc.gate = gateHigh;
+            nc.midiPitch = 48.0f + filtPitchV * 12.0f;
+            voice.processSample(nc, out);
+            buf[i] = out.dry;
+        }
+        const float rcFreq = measureZeroCrossingFreq(
+            buf, 480 * srScale, 960 * srScale, sr);
+        assert(fabsf(rcFreq - 523.25f) / 523.25f < 0.005f);
+    }
+}
+
 static void testVectorAccentAndPostFilterDrive() {
     VectorVoice voice;
     voice.reset(48000.0f);
@@ -412,6 +513,7 @@ static void testStrataAccentBrightnessLevelAndBAudioFm() {
 int main() {
     testVectorPitchTrackingAndEnvelope();
     testVectorDetachedVsTiedGlide();
+    testVectorLateSettlingAndNoisyDetachedCv();
     testVectorAccentAndPostFilterDrive();
     testStrataAccentBrightnessLevelAndBAudioFm();
     puts("vector_strata_test: all tests passed");

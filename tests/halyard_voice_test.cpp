@@ -300,6 +300,114 @@ static void testHeldGateGlideAndPitchBend() {
     assert(fabsf(voice.pitchCents() - 900.0f) < 0.5f);
 }
 
+static void testDetachedLateAndSettlingPitchCv() {
+    const float rates[] = { 48000.0f, 96000.0f };
+    for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+        const float sr = rates[r];
+        const int srScale = static_cast<int>(sr / 48000.0f + 0.5f);
+
+        HalyardVoice voice;
+        HalyardParams p;
+        p.glideSec = 0.090f; // 90 ms (Long Solo)
+        p.legato = true;
+
+        // 1. Late Pitch CV (0.5 ms after gate rise) snaps within onset window
+        voice.reset(sr);
+        voice.setParams(p);
+        NoteControl nc = {};
+        nc.midiPitch = 60.0f; // 0 ct
+        nc.gate = true;
+        nc.retrigger = true;
+        HalyardVoiceOutput o;
+        for (int i = 0; i < 2400 * srScale; ++i) {
+            voice.processSample(nc, o);
+            nc.retrigger = false;
+        }
+        nc.gate = false;
+        for (int i = 0; i < 2400 * srScale; ++i)
+            voice.processSample(nc, o);
+
+        const int delaySamples = 24 * srScale;
+        nc.gate = true;
+        nc.retrigger = true;
+        for (int i = 0; i < 480 * srScale; ++i) { // 10 ms
+            nc.midiPitch = (i >= delaySamples) ? 72.0f : 60.0f;
+            voice.processSample(nc, o);
+            nc.retrigger = false;
+        }
+        assert(fabsf(voice.pitchCents() - 1200.0f) < 1.0f);
+
+        // Held-gate step after onset window still glides at 90 ms
+        nc.midiPitch = 84.0f; // +2400 ct
+        for (int i = 0; i < 960 * srScale; ++i) // 20 ms
+            voice.processSample(nc, o);
+        assert(voice.pitchCents() > 1400.0f && voice.pitchCents() < 2100.0f);
+
+        // 2. Shared 50 us one-pole settle on both Pitch CV and Gate CV
+        voice.reset(sr);
+        voice.setParams(p);
+        const float rcCoeff = 1.0f - expf(-1.0f / (50.0e-6f * sr));
+        float filtPitchV = 1.0f;
+        float filtGateV = 5.0f;
+        bool gateHigh = false;
+        for (int i = 0; i < 2400 * srScale; ++i) {
+            filtPitchV += rcCoeff * (1.0f - filtPitchV);
+            filtGateV += rcCoeff * (5.0f - filtGateV);
+            const bool nextHigh = gateHigh ? (filtGateV >= 1.0f) : (filtGateV > 1.5f);
+            nc.retrigger = nextHigh && !gateHigh;
+            gateHigh = nextHigh;
+            nc.gate = gateHigh;
+            nc.midiPitch = 48.0f + filtPitchV * 12.0f;
+            voice.processSample(nc, o);
+        }
+        for (int i = 0; i < 2400 * srScale; ++i) {
+            filtPitchV += rcCoeff * (1.0f - filtPitchV);
+            filtGateV += rcCoeff * (0.0f - filtGateV);
+            const bool nextHigh = gateHigh ? (filtGateV >= 1.0f) : (filtGateV > 1.5f);
+            nc.retrigger = nextHigh && !gateHigh;
+            gateHigh = nextHigh;
+            nc.gate = gateHigh;
+            nc.midiPitch = 48.0f + filtPitchV * 12.0f;
+            voice.processSample(nc, o);
+        }
+        for (int i = 0; i < 480 * srScale; ++i) { // 10 ms
+            filtPitchV += rcCoeff * (2.0f - filtPitchV);
+            filtGateV += rcCoeff * (5.0f - filtGateV);
+            const bool nextHigh = gateHigh ? (filtGateV >= 1.0f) : (filtGateV > 1.5f);
+            nc.retrigger = nextHigh && !gateHigh;
+            gateHigh = nextHigh;
+            nc.gate = gateHigh;
+            nc.midiPitch = 48.0f + filtPitchV * 12.0f;
+            voice.processSample(nc, o);
+        }
+        assert(fabsf(voice.pitchCents() - 1200.0f) < 1.0f);
+
+        // 3. H: Legato Off still glides every detached note by design
+        p.legato = false;
+        voice.reset(sr);
+        voice.setParams(p);
+        nc = {};
+        nc.midiPitch = 60.0f;
+        nc.gate = true;
+        nc.retrigger = true;
+        for (int i = 0; i < 24000 * srScale; ++i) {
+            voice.processSample(nc, o);
+            nc.retrigger = false;
+        }
+        nc.gate = false;
+        for (int i = 0; i < 2400 * srScale; ++i)
+            voice.processSample(nc, o);
+        nc.midiPitch = 72.0f;
+        nc.gate = true;
+        nc.retrigger = true;
+        for (int i = 0; i < 960 * srScale; ++i) { // 20 ms into 90 ms glide
+            voice.processSample(nc, o);
+            nc.retrigger = false;
+        }
+        assert(voice.pitchCents() > 200.0f && voice.pitchCents() < 900.0f);
+    }
+}
+
 static void testSyncOnActivateSustainAndDecay() {
     HalyardVoice voice;
     const float sr = 48000.0f;
@@ -389,6 +497,7 @@ int main() {
     testEnvelopesPinContinuityAndAccentScaling();
     testSquaredTaperAndDelayMod();
     testHeldGateGlideAndPitchBend();
+    testDetachedLateAndSettlingPitchCv();
     testSyncOnActivateSustainAndDecay();
     puts("halyard_voice_test: all tests passed");
     return 0;

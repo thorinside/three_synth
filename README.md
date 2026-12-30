@@ -52,8 +52,8 @@ Select the active engine on the **Main** page with `Engine` (`Vector`, `Halyard`
 
 ### Auto CV/MIDI Ownership Rule
 - **When `Gate CV` is assigned (buses 1–64):** CV Gate owns note triggering and release.
-  - Rising edge above 1.5 V triggers a new note (retriggering envelopes and sampling S&H random).
-  - While Gate stays high, `Pitch CV` (if assigned) tracks continuously for legato glides without retriggering envelopes. If `Pitch CV` is `None`, the active or last-played MIDI note supplies pitch (latched across MIDI Note Off so releasing a MIDI key while `Gate CV` stays high or retriggers keeps that note's pitch, falling back to `0V Note` before any MIDI note has been played) while CV Gate still owns gating.
+  - Rising edge above 1.5 V triggers a new note (retriggering envelopes and sampling S&H random). In Vector and Halyard (`H: Legato = On`), a brief 3 ms onset window after each gate rise absorbs slightly late or analog-settling `Pitch CV` so detached notes start on pitch rather than gliding, and Vector ignores small CV noise (< 12 ct / ~10 mV) when deciding whether to engage slide.
+  - While Gate stays high (after the onset window), `Pitch CV` (if assigned) tracks continuously for legato glides without retriggering envelopes. If `Pitch CV` is `None`, the active or last-played MIDI note supplies pitch (latched across MIDI Note Off so releasing a MIDI key while `Gate CV` stays high or retriggers keeps that note's pitch, falling back to `0V Note` before any MIDI note has been played) while CV Gate still owns gating.
   - MIDI Note On/Off messages do not gate or release the voice while `Gate CV` is assigned.
 - **When `Gate CV` is `None` (0):** MIDI owns note gating on the selected `MIDI channel` (`Omni` or `1..16`) using a 128-note last-note priority stack and **CC 64 Sustain** (`>= 64`).
   - Overlapping MIDI notes glide legato without retriggering envelopes (in Halyard, setting `H: Legato = Off` retriggers on overlap).

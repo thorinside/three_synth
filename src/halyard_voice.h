@@ -164,6 +164,8 @@ private:
     float pitchCents_;
     float pitchTargetCents_;
     bool pitchGlideActive_;
+    int onsetWindowSamples_;
+    int onsetSamplesRemaining_;
 
     float rndValue_;
     float accValue_;

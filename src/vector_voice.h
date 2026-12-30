@@ -108,7 +108,9 @@ private:
 
     // Pitch & control voltage state
     float noteCents_;
-    float lastTargetNoteCents_;
+    float heldRefNoteCents_;
+    int onsetWindowSamples_;
+    int onsetSamplesRemaining_;
     float keyCv_;
     float randTarget_;
     float randSmooth_;

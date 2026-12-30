@@ -25,6 +25,7 @@ static const float kHalyardInScales[HalyardVoice::kNumInputs] = {
 };
 
 static const float kHalyardRefC4Hz = 261.625565f;
+static const float kHalyardOnsetWindowSec = 0.003f;
 
 HalyardParams::HalyardParams()
     : o1Wave(1),
@@ -168,6 +169,8 @@ HalyardVoice::HalyardVoice()
       pitchCents_(-1200.0f),
       pitchTargetCents_(-1200.0f),
       pitchGlideActive_(false),
+      onsetWindowSamples_(144),
+      onsetSamplesRemaining_(0),
       rndValue_(0.0f),
       accValue_(0.0f),
       gateValue_(0.0f),
@@ -205,6 +208,7 @@ void HalyardVoice::reset(float sampleRate) {
     pitchCents_ = -1200.0f;
     pitchTargetCents_ = -1200.0f;
     pitchGlideActive_ = false;
+    onsetSamplesRemaining_ = 0;
     rndValue_ = 0.0f;
     accValue_ = 0.0f;
     gateValue_ = 0.0f;
@@ -243,6 +247,11 @@ void HalyardVoice::reset(float sampleRate) {
 void HalyardVoice::setSampleRate(float sampleRate) {
     sampleRate_ = (sampleRate > 1000.0f) ? sampleRate : 48000.0f;
     paramSmoothCoeff_ = tauToCoeff(0.012f, sampleRate_);
+    onsetWindowSamples_ = static_cast<int>(kHalyardOnsetWindowSec * sampleRate_ + 0.5f);
+    if (onsetWindowSamples_ < 1)
+        onsetWindowSamples_ = 1;
+    if (onsetSamplesRemaining_ > onsetWindowSamples_)
+        onsetSamplesRemaining_ = onsetWindowSamples_;
     noiseShelf_.setHighShelf(1800.0f, -7.0f, sampleRate_);
     dcBlock14Hz_.setCutoff(14.0f, sampleRate_);
     filterUpdateCounter_ = 0;
@@ -258,6 +267,7 @@ void HalyardVoice::hardSilence() {
     env2_.fastRelease(sampleRate_);
     gateValue_ = 0.0f;
     prevGate_ = false;
+    onsetSamplesRemaining_ = 0;
 }
 
 void HalyardVoice::syncOnActivate(const NoteControl& nc) {
@@ -290,6 +300,7 @@ void HalyardVoice::syncOnActivate(const NoteControl& nc) {
     pitchCents_ = (nc.midiPitch - 60.0f) * 100.0f;
     pitchTargetCents_ = pitchCents_;
     pitchGlideActive_ = false;
+    onsetSamplesRemaining_ = 0;
     accValue_ = clampf(nc.accent, 0.0f, 1.0f);
     modSmooth_ = nc.modCv;
     gateValue_ = nc.gate ? 1.0f : 0.0f;
@@ -407,14 +418,17 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
         env1_.noteOn(e1Peak, params_.e1AttackSec, params_.e1DecaySec, params_.e1Sustain, sampleRate_);
         env2_.noteOn(e2Peak, params_.e2AttackSec, params_.e2DecaySec, params_.e2Sustain, sampleRate_);
 
-        // In Halyard: if legato mode is ON, non-overlapping notes snap pitch;
+        // In Halyard: if legato mode is ON, non-overlapping notes snap pitch (and track
+        // late/settling Pitch CV directly through the brief onset window);
         // if legato mode is OFF, every note glides.
         pitchTargetCents_ = newTargetCents;
         if (params_.legato || glideSec <= 0.0005f) {
             pitchCents_ = pitchTargetCents_;
             pitchGlideActive_ = false;
+            onsetSamplesRemaining_ = params_.legato ? onsetWindowSamples_ : 0;
         } else {
             pitchGlideActive_ = true;
+            onsetSamplesRemaining_ = 0;
         }
     } else if (nc.gate) {
         gateValue_ = 1.0f;
@@ -422,10 +436,21 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
         if (glideSec <= 0.0005f) {
             pitchCents_ = pitchTargetCents_;
             pitchGlideActive_ = false;
-        } else if (nc.legatoChange || fabsf(pitchTargetCents_ - pitchCents_) > 1.0e-3f) {
+            onsetSamplesRemaining_ = 0;
+        } else if (nc.legatoChange) {
+            onsetSamplesRemaining_ = 0;
             pitchGlideActive_ = true;
+        } else if (onsetSamplesRemaining_ > 0 && params_.legato) {
+            --onsetSamplesRemaining_;
+            pitchCents_ = pitchTargetCents_;
+            pitchGlideActive_ = false;
+        } else {
+            onsetSamplesRemaining_ = 0;
+            if (fabsf(pitchTargetCents_ - pitchCents_) > 1.0e-3f)
+                pitchGlideActive_ = true;
         }
     } else if (prevGate_) {
+        onsetSamplesRemaining_ = 0;
         gateValue_ = 0.0f;
         env1_.noteOff(params_.e1ReleaseSec, sampleRate_);
         env2_.noteOff(params_.e2ReleaseSec, sampleRate_);

@@ -14,6 +14,11 @@ static const float kVectorDestRanges[VectorVoice::kNumDestinations] = {
     0.66f,
 };
 
+// Brief onset window after a gate rise so late or analog-settling Pitch CV tracks
+// at the non-sliding rate, plus a held-pitch deadband so CV noise does not trip slide.
+static const float kVectorOnsetWindowSec = 0.003f;
+static const float kVectorGlideDeadbandCents = 12.0f;
+
 VectorParams::VectorParams()
     : waveA(0),
       octA(2),
@@ -64,7 +69,9 @@ VectorVoice::VectorVoice()
       smoothEchoMix_(0.12f),
       paramSmoothCoeff_(0.002f),
       noteCents_(-2100.0f),
-      lastTargetNoteCents_(-2100.0f),
+      heldRefNoteCents_(-2100.0f),
+      onsetWindowSamples_(144),
+      onsetSamplesRemaining_(0),
       keyCv_(0.0f),
       randTarget_(0.0f),
       randSmooth_(0.0f),
@@ -86,7 +93,8 @@ void VectorVoice::reset(float sampleRate) {
     phaseB_ = 0.0f;
     lfoPhase_ = 0.0f;
     noteCents_ = -2100.0f;
-    lastTargetNoteCents_ = -2100.0f;
+    heldRefNoteCents_ = -2100.0f;
+    onsetSamplesRemaining_ = 0;
     keyCv_ = 0.0f;
     randTarget_ = 0.0f;
     randSmooth_ = 0.0f;
@@ -116,6 +124,11 @@ void VectorVoice::reset(float sampleRate) {
 void VectorVoice::setSampleRate(float sampleRate) {
     sampleRate_ = (sampleRate > 1000.0f) ? sampleRate : 48000.0f;
     paramSmoothCoeff_ = tauToCoeff(0.012f, sampleRate_);
+    onsetWindowSamples_ = static_cast<int>(kVectorOnsetWindowSec * sampleRate_ + 0.5f);
+    if (onsetWindowSamples_ < 1)
+        onsetWindowSamples_ = 1;
+    if (onsetSamplesRemaining_ > onsetWindowSamples_)
+        onsetSamplesRemaining_ = onsetWindowSamples_;
     filterUpdateCounter_ = 0;
 }
 
@@ -127,6 +140,7 @@ void VectorVoice::setParams(const VectorParams& params) {
 void VectorVoice::hardSilence() {
     envStage_ = kEnvFastRelease;
     prevGate_ = false;
+    onsetSamplesRemaining_ = 0;
 }
 
 void VectorVoice::syncOnActivate(const NoteControl& nc) {
@@ -142,7 +156,8 @@ void VectorVoice::syncOnActivate(const NoteControl& nc) {
     smoothLfoDepth_ = clampf(params_.lfoDepthPct, 0.0f, 100.0f) * 0.01f;
     smoothEchoMix_ = clampf(params_.echoMixPct, 0.0f, 85.0f) * 0.01f;
     noteCents_ = (nc.midiPitch - 69.0f) * 100.0f;
-    lastTargetNoteCents_ = noteCents_;
+    heldRefNoteCents_ = noteCents_;
+    onsetSamplesRemaining_ = 0;
     keyCv_ = clampf((nc.midiPitch - 48.0f) * (1.0f / 24.0f), -1.0f, 1.0f);
     accentSmooth_ = clampf(nc.accent, 0.0f, 1.0f);
     accentAmpSmooth_ = nc.accentFlag ? 1.0f : 0.79f;
@@ -201,21 +216,30 @@ void VectorVoice::processSample(const NoteControl& nc, VectorVoiceOutput& out) {
     if (nc.retrigger) {
         randTarget_ = rng_.nextBipolar();
         isSliding_ = false;
+        onsetSamplesRemaining_ = onsetWindowSamples_;
+        heldRefNoteCents_ = targetNoteCents;
         envStage_ = kEnvAttack;
         const float attMs = clampf(params_.attackMs, 2.0f, 1200.0f);
         attackSamplesRemaining_ = static_cast<int>(attMs * 0.001f * sampleRate_ + 0.5f);
         if (attackSamplesRemaining_ < 1)
             attackSamplesRemaining_ = 1;
-    } else if (nc.gate
-               && (nc.legatoChange
-                   || (prevGate_ && fabsf(targetNoteCents - lastTargetNoteCents_) > 0.5f))) {
-        isSliding_ = true;
-    } else if (!nc.gate && prevGate_) {
+    } else if (nc.gate) {
+        if (nc.legatoChange) {
+            onsetSamplesRemaining_ = 0;
+            isSliding_ = true;
+        } else if (onsetSamplesRemaining_ > 0) {
+            --onsetSamplesRemaining_;
+            heldRefNoteCents_ = targetNoteCents;
+        } else if (prevGate_ && !isSliding_
+                   && fabsf(targetNoteCents - heldRefNoteCents_) > kVectorGlideDeadbandCents) {
+            isSliding_ = true;
+        }
+    } else if (prevGate_) {
+        onsetSamplesRemaining_ = 0;
         if (envStage_ != kEnvFastRelease)
             envStage_ = kEnvRelease;
     }
     prevGate_ = nc.gate || nc.retrigger;
-    lastTargetNoteCents_ = targetNoteCents;
 
     // Pitch & key slew
     const float slewTau = isSliding_
