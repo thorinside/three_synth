@@ -226,7 +226,7 @@ void StrataVoice::processSample(const NoteControl& nc, StrataVoiceOutput& out) {
         if (envStage_ != kEnvFastRelease)
             envStage_ = kEnvRelease;
     }
-    prevGate_ = nc.gate;
+    prevGate_ = nc.gate || nc.retrigger;
 
     // Glide in Hz: crisp at Glide=0 (no 28 ms lag on legato when Glide=0), glide/3 otherwise
     const float glideSec = clampf(params_.glideSec, 0.0f, 0.6f);

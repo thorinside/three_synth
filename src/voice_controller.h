@@ -83,6 +83,8 @@ private:
     bool pendingMidiTrigger_;
     bool pendingMidiLegato_;
     bool midiGate_;
+    int pendingTriggerNote_;
+    int midiPulseSamplesRemaining_;
 
     // CV Gate state (Schmitt hysteresis > 1.5 V high, < 1.0 V low)
     bool prevHasGateCv_;

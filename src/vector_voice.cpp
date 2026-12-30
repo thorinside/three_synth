@@ -199,7 +199,7 @@ void VectorVoice::processSample(const NoteControl& nc, VectorVoiceOutput& out) {
         if (envStage_ != kEnvFastRelease)
             envStage_ = kEnvRelease;
     }
-    prevGate_ = nc.gate;
+    prevGate_ = nc.gate || nc.retrigger;
 
     // Pitch & key slew
     const float slewTau = isSliding_

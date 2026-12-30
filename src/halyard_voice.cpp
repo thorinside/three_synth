@@ -398,7 +398,7 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
         env1_.noteOff(params_.e1ReleaseSec, sampleRate_);
         env2_.noteOff(params_.e2ReleaseSec, sampleRate_);
     }
-    prevGate_ = nc.gate;
+    prevGate_ = nc.gate || nc.retrigger;
 
     if (pitchGlideActive_) {
         if (glideSec <= 0.0005f) {

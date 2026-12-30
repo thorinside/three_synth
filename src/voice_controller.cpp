@@ -28,6 +28,8 @@ VoiceController::VoiceController()
       pendingMidiTrigger_(false),
       pendingMidiLegato_(false),
       midiGate_(false),
+      pendingTriggerNote_(-1),
+      midiPulseSamplesRemaining_(0),
       prevHasGateCv_(false),
       cvGateHigh_(false),
       cvGateLatchedOff_(false),
@@ -55,6 +57,8 @@ void VoiceController::reset(float sampleRate) {
     pendingMidiTrigger_ = false;
     pendingMidiLegato_ = false;
     midiGate_ = false;
+    pendingTriggerNote_ = -1;
+    midiPulseSamplesRemaining_ = 0;
     prevHasGateCv_ = false;
     cvGateHigh_ = false;
     cvGateLatchedOff_ = false;
@@ -101,6 +105,8 @@ void VoiceController::panic(bool hardSilence) {
     pendingMidiTrigger_ = false;
     pendingMidiLegato_ = false;
     midiGate_ = false;
+    pendingTriggerNote_ = -1;
+    midiPulseSamplesRemaining_ = 0;
     if (cvGateHigh_) {
         cvGateLatchedOff_ = true;
     }
@@ -198,11 +204,15 @@ void VoiceController::handleNoteOn(uint8_t note, uint8_t velocity) {
     midiVelocity_ = static_cast<float>(velocity) * (1.0f / 127.0f);
     midiAccentFlag_ = (velocity >= kMidiAccentVelocityThreshold);
     midiGate_ = true;
+    midiPulseSamplesRemaining_ = 0;
 
     if (!wasGateHigh) {
         pendingMidiTrigger_ = true;
         pendingMidiLegato_ = false;
+        pendingTriggerNote_ = static_cast<int>(note);
     } else {
+        if (pendingMidiTrigger_)
+            pendingTriggerNote_ = static_cast<int>(note);
         pendingMidiLegato_ = true;
     }
 }
@@ -285,6 +295,8 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
         // Clear any MIDI trigger flags while CV Gate owns gating
         pendingMidiTrigger_ = false;
         pendingMidiLegato_ = false;
+        pendingTriggerNote_ = -1;
+        midiPulseSamplesRemaining_ = 0;
 
         if (cv.hasPitchCv) {
             lastMidiPitch_ = clampf(
@@ -302,17 +314,43 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
             cvGateLatchedOff_ = false;
         }
 
-        gateOut = midiGate_;
         if (pendingMidiTrigger_) {
             retriggerOut = true;
+            gateOut = true;
             pendingMidiTrigger_ = false;
             pendingMidiLegato_ = false;
-        } else if (pendingMidiLegato_) {
-            if (allowMidiLegato)
-                legatoOut = true;
-            else
-                retriggerOut = true;
+            if (!midiGate_) {
+                // Note On and Note Off both arrived before this step(): emit a brief ~5 ms
+                // gate pulse so short triggers get an audible attack, then release cleanly.
+                int pulse = static_cast<int>(0.005f * sampleRate_ + 0.5f) - 1;
+                if (pulse < 1)
+                    pulse = 1;
+                midiPulseSamplesRemaining_ = pulse;
+            } else {
+                midiPulseSamplesRemaining_ = 0;
+            }
+            if (activeMidiNote_ < 0 && pendingTriggerNote_ >= 0) {
+                const float transposeSemis = cv.hasPitchCv ? (cv.pitchCvVolts * 12.0f) : 0.0f;
+                lastMidiPitch_ = clampf(
+                    static_cast<float>(pendingTriggerNote_) + transposeSemis + bendSemis,
+                    -24.0f, 144.0f);
+            }
+            pendingTriggerNote_ = -1;
+        } else if (midiPulseSamplesRemaining_ > 0) {
+            gateOut = true;
+            --midiPulseSamplesRemaining_;
             pendingMidiLegato_ = false;
+        } else {
+            gateOut = midiGate_;
+            if (pendingMidiLegato_) {
+                if (gateOut) {
+                    if (allowMidiLegato)
+                        legatoOut = true;
+                    else
+                        retriggerOut = true;
+                }
+                pendingMidiLegato_ = false;
+            }
         }
 
         if (activeMidiNote_ >= 0) {

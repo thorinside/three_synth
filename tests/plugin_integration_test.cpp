@@ -291,6 +291,110 @@ static void testHeldGateGlideAndHalyardPitchBend(const _NT_factory* factory,
     }
 }
 
+static void testSameBlockMidiNoteOnOff(const _NT_factory* factory,
+                                       const _NT_algorithmMemoryPtrs& ptrs,
+                                       const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    for (int eng = 0; eng < kNumEngines; ++eng) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        vals[kParamEngine] = static_cast<int16_t>(eng);
+        factory->parameterChanged(alg, kParamEngine);
+        vals[kParamOutputLMode] = 1; // Replace
+        vals[kParamOutputRMode] = 1;
+
+        // Prime one silent block so initial engine selection settles
+        memset(bus.data(), 0, bus.size() * sizeof(float));
+        factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+
+        // 1. Same-block Note On followed immediately by Note Off before next step()
+        factory->midiMessage(alg, 0x90, 60, 110);
+        factory->midiMessage(alg, 0x80, 60, 0);
+
+        float attackPeak = 0.0f;
+        float tailPeak = 0.0f;
+        // Render 5 s (10000 blocks * 24 samples = 240000 samples @ 48 kHz)
+        for (int b = 0; b < 10000; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float l = fabsf(bus[busIdx(12, nf, f)]);
+                const float r = fabsf(bus[busIdx(13, nf, f)]);
+                const float m = l > r ? l : r;
+                if (b < 200 && m > attackPeak)
+                    attackPeak = m;
+                if (b >= 9800 && m > tailPeak)
+                    tailPeak = m;
+            }
+        }
+        // Must trigger an audible attack and then decay completely to silence (no stuck note)
+        assert(attackPeak > 0.1f);
+        assert(tailPeak < 1.0e-3f);
+
+        // 2. Same-block Note Off then Note On retriggers and holds while key is down
+        factory->midiMessage(alg, 0x90, 60, 110);
+        for (int b = 0; b < 200; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0x80, 60, 0);
+        factory->midiMessage(alg, 0x90, 67, 110);
+        float retriggerPeak = 0.0f;
+        for (int b = 0; b < 200; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float v = fabsf(bus[busIdx(12, nf, f)]);
+                if (v > retriggerPeak)
+                    retriggerPeak = v;
+            }
+        }
+        assert(retriggerPeak > 0.1f);
+
+        // 3. Sustain pedal holds same-block Note On/Off until CC 64 released
+        factory->midiMessage(alg, 0x80, 67, 0);
+        for (int b = 0; b < 3000; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0xB0, 64, 127);
+        factory->midiMessage(alg, 0x90, 60, 110);
+        factory->midiMessage(alg, 0x80, 60, 0);
+        float sustainedPeak = 0.0f;
+        for (int b = 0; b < 2000; ++b) { // 1.0 s while pedal held
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 1900) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > sustainedPeak)
+                        sustainedPeak = v;
+                }
+            }
+        }
+        assert(sustainedPeak > 0.1f);
+
+        factory->midiMessage(alg, 0xB0, 64, 0);
+        float postSustainPeak = 0.0f;
+        for (int b = 0; b < 10000; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 9800) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > postSustainPeak)
+                        postSustainPeak = v;
+                }
+            }
+        }
+        assert(postSustainPeak < 1.0e-3f);
+    }
+}
+
 int main() {
     assert(pluginEntry(kNT_selector_version, 0) == kNT_apiVersion13);
     assert(pluginEntry(kNT_selector_numFactories, 0) == 1);
@@ -554,6 +658,7 @@ int main() {
     }
 
     testHeldGateGlideAndHalyardPitchBend(factory, ptrs, req);
+    testSameBlockMidiNoteOnOff(factory, ptrs, req);
 
     free(dram);
     free(sram);

@@ -197,6 +197,40 @@ static void testVoiceControllerAutoCvMidiAndPanic() {
     assert(!vc.consumeHardSilenceFlag());
     vc.midiRealtime(0xFF);
     assert(vc.consumeHardSilenceFlag());
+
+    // Same-block MIDI Note On + Note Off emits a short gate pulse (at the note's pitch) and releases
+    vc.reset(48000.0f);
+    vc.midiMessage(0x90, 62, 110);
+    vc.midiMessage(0x80, 62, 0);
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.retrigger && nc.gate);
+    assert(fabsf(nc.midiPitch - 62.0f) < 0.001f);
+    int highSamples = 1;
+    for (int i = 0; i < 400; ++i) {
+        vc.processSample(emptyCv, true, nc);
+        assert(!nc.retrigger);
+        if (nc.gate)
+            ++highSamples;
+    }
+    assert(highSamples >= 200 && highSamples <= 260); // ~5 ms at 48 kHz
+    assert(!nc.gate);
+
+    // Same-block Note Off then Note On retriggers cleanly and stays gated
+    vc.midiMessage(0x90, 60, 100);
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.gate && nc.retrigger);
+    vc.midiMessage(0x80, 60, 0);
+    vc.midiMessage(0x90, 65, 100);
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.gate && nc.retrigger);
+    assert(fabsf(nc.midiPitch - 65.0f) < 0.001f);
+
+    // Overlapping Note On + releasing all notes before step() with allowMidiLegato=false never sticks
+    vc.midiMessage(0x90, 69, 100);
+    vc.midiMessage(0x80, 69, 0);
+    vc.midiMessage(0x80, 65, 0);
+    vc.processSample(emptyCv, false, nc);
+    assert(!nc.gate && !nc.retrigger);
 }
 
 static void testFxRackDelayAndReverbStability() {
