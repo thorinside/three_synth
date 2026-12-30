@@ -1058,6 +1058,7 @@ static void step(_NT_algorithm* self, float* busFrames, int numFramesBy4) {
         alg->lastNote.gate = false;
         alg->lastNote.retrigger = false;
         alg->lastNote.legatoChange = false;
+        alg->lastNote.pitchBendSemis = 0.0f;
         alg->vectorVoice.hardSilence();
         alg->halyardVoice.hardSilence();
         alg->strataVoice.hardSilence();

@@ -338,6 +338,38 @@ static void testVoiceControllerAutoCvMidiAndPanic() {
     }
     vc.setMidiChannel(0);
 
+    // Pitch bend tracking in NoteControl::pitchBendSemis (both CV and MIDI modes, including clamps)
+    {
+        vc.reset(48000.0f);
+        vc.setZeroVoltMidiNote(48);
+        vc.setBendRangeSemitones(12.0f);
+        vc.midiMessage(0x90, 60, 90);
+        vc.midiMessage(0xE0, 0x7F, 0x7F); // +12 st
+        for (int i = 0; i < 2000; ++i)
+            vc.processSample(emptyCv, true, nc);
+        assert(fabsf(nc.midiPitch - 72.0f) < 0.05f);
+        assert(fabsf((nc.midiPitch - nc.pitchBendSemis) - 60.0f) < 1.0e-4f);
+
+        // CV mode with Pitch Bend
+        CvSample bendCv = { true, 0.0f, true, 5.0f, false, 0.0f, false, 0.0f };
+        vc.processSample(bendCv, true, nc);
+        assert(fabsf(nc.midiPitch - 60.0f) < 0.05f);
+        assert(fabsf((nc.midiPitch - nc.pitchBendSemis) - 48.0f) < 1.0e-4f);
+
+        // Extreme high Pitch CV at upper clamp (+144): unbent pitch stays independent of bend
+        bendCv.pitchCvVolts = 8.0f; // 48 + 96 = 144
+        vc.processSample(bendCv, true, nc);
+        assert(fabsf(nc.midiPitch - 144.0f) < 1.0e-4f);
+        assert(fabsf((nc.midiPitch - nc.pitchBendSemis) - 144.0f) < 1.0e-4f);
+
+        // Soft panic clears pitchBendSemis cleanly while CV gate stays high
+        bendCv.pitchCvVolts = 0.0f;
+        vc.midiMessage(0xB0, 123, 0);
+        vc.processSample(bendCv, true, nc);
+        assert(nc.gate && fabsf(nc.pitchBendSemis) < 1.0e-5f);
+        assert(fabsf(nc.midiPitch - 48.0f) < 1.0e-4f);
+    }
+
     // Same-block MIDI Note On + Note Off emits a short gate pulse (at the note's pitch) and releases
     vc.reset(48000.0f);
     vc.midiMessage(0x90, 62, 110);

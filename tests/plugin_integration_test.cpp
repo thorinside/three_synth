@@ -3012,6 +3012,745 @@ static void testBellFoundryLinearFmPitch(const _NT_factory* factory,
     }
 }
 
+static void testStrataCvTieHoldAndEdgeCases(const _NT_factory* factory,
+                                            const _NT_algorithmMemoryPtrs& ptrs,
+                                            const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const float sr = 48000.0f;
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    auto configureStrataRepro = [&](_NT_algorithm* alg, std::vector<int16_t>& vals, bool useCv) {
+        auto setP = [&](int p, int16_t v) {
+            vals[static_cast<size_t>(p)] = v;
+            factory->parameterChanged(alg, p);
+        };
+        setP(kParamEngine, kEngineStrata);
+        setP(kParamOutputLMode, 1);
+        setP(kParamOutputRMode, 1);
+        setP(kParamZeroVoltNote, 48);
+        setP(kParamBendRange, 2);
+        setP(kParamSEchoMix, 0);
+        setP(kParamSR1Src, 0);
+        setP(kParamSR2Src, 0);
+        setP(kParamSR3Src, 0);
+        if (useCv) {
+            setP(kParamPitchCv, 1);
+            setP(kParamGateCv, 2);
+            setP(kParamAccentCv, 3);
+        } else {
+            setP(kParamPitchCv, 0);
+            setP(kParamGateCv, 0);
+            setP(kParamAccentCv, 0);
+        }
+    };
+
+    auto rmsToDbv = [](float rms) -> float {
+        return 20.0f * log10f((rms > 1.0e-9f) ? rms : 1.0e-9f);
+    };
+
+    // 1. Exact reproduction: Strata defaults, R1-R3 Off, Echo Mix 0, no accent.
+    //    Note 48 -> tie to note 55 at 60 ms -> measure Output L RMS from 400 to 600 ms.
+    //    Verify CV tie and MIDI tie match within 0.5 dB, both well above untied sustain,
+    //    and held level lasts until gate falls then releases and retriggers cleanly.
+    float cvTieDbv = -100.0f;
+    float cvTieLateDbv = -100.0f;
+    float midiTieDbv = -100.0f;
+    float midiTieLateDbv = -100.0f;
+    float untiedCvDbv = -100.0f;
+    float untiedMidiDbv = -100.0f;
+
+    // 1a. CV tie + release + retrigger
+    {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureStrataRepro(alg, vals, true);
+
+        double sumSq = 0.0;
+        size_t count = 0;
+        for (int b = 0; b < 1200; ++b) { // 0..600 ms (24 frames = 0.5 ms/block)
+            const float pitchV = (b >= 120) ? (7.0f / 12.0f) : 0.0f; // tie at 60 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = pitchV;
+                bus[busIdx(1, nf, f)] = 5.0f;
+                bus[busIdx(2, nf, f)] = 2.0f; // below 2.5 V accent thresh
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 800 && b < 1200) { // 400..600 ms
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = bus[busIdx(12, nf, f)];
+                    sumSq += static_cast<double>(l) * static_cast<double>(l);
+                    ++count;
+                }
+            }
+        }
+        cvTieDbv = rmsToDbv(static_cast<float>(sqrt(sumSq / static_cast<double>(count))));
+
+        // Keep holding to 900 ms: held level must stay steady (within 0.2 dB)
+        double lateHoldSq = 0.0;
+        size_t lateHoldN = 0;
+        for (int b = 0; b < 600; ++b) { // +300 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 7.0f / 12.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+                bus[busIdx(2, nf, f)] = 2.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 200) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = bus[busIdx(12, nf, f)];
+                    lateHoldSq += static_cast<double>(l) * static_cast<double>(l);
+                    ++lateHoldN;
+                }
+            }
+        }
+        cvTieLateDbv = rmsToDbv(
+            static_cast<float>(sqrt(lateHoldSq / static_cast<double>(lateHoldN))));
+
+        // Drop Gate CV to 0 V: must release normally to silence
+        float releaseEndPeak = 0.0f;
+        for (int b = 0; b < 1000; ++b) { // 500 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 7.0f / 12.0f;
+                bus[busIdx(1, nf, f)] = 0.0f;
+                bus[busIdx(2, nf, f)] = 2.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 900) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > releaseEndPeak)
+                        releaseEndPeak = v;
+                }
+            }
+        }
+        assert(releaseEndPeak < 0.005f);
+
+        // Fresh gate rise at note 55 retriggers full envelope (bright attack then settles to sustain)
+        double retrigEarlySq = 0.0;
+        size_t retrigEarlyN = 0;
+        double retrigSusSq = 0.0;
+        size_t retrigSusN = 0;
+        for (int b = 0; b < 1200; ++b) { // 600 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 7.0f / 12.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+                bus[busIdx(2, nf, f)] = 2.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 10 && b < 100) { // 5..50 ms (attack/early decay)
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = bus[busIdx(12, nf, f)];
+                    retrigEarlySq += static_cast<double>(l) * static_cast<double>(l);
+                    ++retrigEarlyN;
+                }
+            } else if (b >= 800 && b < 1200) { // 400..600 ms (sustain)
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = bus[busIdx(12, nf, f)];
+                    retrigSusSq += static_cast<double>(l) * static_cast<double>(l);
+                    ++retrigSusN;
+                }
+            }
+        }
+        const float retrigEarlyDbv = rmsToDbv(
+            static_cast<float>(sqrt(retrigEarlySq / static_cast<double>(retrigEarlyN))));
+        const float retrigSusDbv = rmsToDbv(
+            static_cast<float>(sqrt(retrigSusSq / static_cast<double>(retrigSusN))));
+        assert(retrigEarlyDbv > retrigSusDbv + 5.0f);
+        assert(cvTieDbv > retrigSusDbv + 4.0f);
+    }
+
+    // 1b. MIDI tie reproduction
+    {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureStrataRepro(alg, vals, false);
+
+        factory->midiMessage(alg, 0x90, 48, 80);
+        double sumSq = 0.0;
+        size_t count = 0;
+        for (int b = 0; b < 1200; ++b) {
+            if (b == 120)
+                factory->midiMessage(alg, 0x90, 55, 80); // tie at 60 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 800 && b < 1200) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = bus[busIdx(12, nf, f)];
+                    sumSq += static_cast<double>(l) * static_cast<double>(l);
+                    ++count;
+                }
+            }
+        }
+        midiTieDbv = rmsToDbv(static_cast<float>(sqrt(sumSq / static_cast<double>(count))));
+
+        double lateHoldSq = 0.0;
+        size_t lateHoldN = 0;
+        for (int b = 0; b < 600; ++b) { // 600..900 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 200) { // 700..900 ms
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = bus[busIdx(12, nf, f)];
+                    lateHoldSq += static_cast<double>(l) * static_cast<double>(l);
+                    ++lateHoldN;
+                }
+            }
+        }
+        midiTieLateDbv = rmsToDbv(
+            static_cast<float>(sqrt(lateHoldSq / static_cast<double>(lateHoldN))));
+    }
+
+    // 1c. Untied reference (CV and MIDI, note 55 directly and note 48 directly)
+    auto measureUntied = [&](bool useCv, uint8_t note) -> float {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureStrataRepro(alg, vals, useCv);
+        if (!useCv)
+            factory->midiMessage(alg, 0x90, note, 80);
+        const float pitchV = static_cast<float>(static_cast<int>(note) - 48) / 12.0f;
+        double sumSq = 0.0;
+        size_t count = 0;
+        for (int b = 0; b < 1200; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            if (useCv) {
+                for (size_t f = 0; f < nf; ++f) {
+                    bus[busIdx(0, nf, f)] = pitchV;
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                    bus[busIdx(2, nf, f)] = 2.0f;
+                }
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 800 && b < 1200) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = bus[busIdx(12, nf, f)];
+                    sumSq += static_cast<double>(l) * static_cast<double>(l);
+                    ++count;
+                }
+            }
+        }
+        return rmsToDbv(static_cast<float>(sqrt(sumSq / static_cast<double>(count))));
+    };
+
+    untiedCvDbv = measureUntied(true, 48);
+    untiedMidiDbv = measureUntied(false, 48);
+    const float untiedNote55CvDbv = measureUntied(true, 55);
+    assert(fabsf(cvTieDbv - midiTieDbv) < 0.5f);
+    assert(fabsf(cvTieDbv - midiTieDbv) < 0.05f); // Same sample hold -> virtually identical
+    assert(fabsf(cvTieLateDbv - midiTieLateDbv) < 0.05f);
+    assert(fabsf(untiedCvDbv - untiedMidiDbv) < 0.1f);
+    assert(cvTieDbv > untiedNote55CvDbv + 4.0f);
+    assert(cvTieLateDbv > untiedNote55CvDbv + 4.0f);
+
+    // Also verify a 1-semitone CV tie (48 -> 49) matches MIDI tie within 0.5 dB
+    {
+        auto measureOneSemiTie = [&](bool useCv) -> float {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureStrataRepro(alg, vals, useCv);
+            if (!useCv)
+                factory->midiMessage(alg, 0x90, 48, 80);
+            double sumSq = 0.0;
+            size_t count = 0;
+            for (int b = 0; b < 1200; ++b) {
+                if (!useCv && b == 120)
+                    factory->midiMessage(alg, 0x90, 49, 80);
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                if (useCv) {
+                    const float pv = (b >= 120) ? (1.0f / 12.0f) : 0.0f;
+                    for (size_t f = 0; f < nf; ++f) {
+                        bus[busIdx(0, nf, f)] = pv;
+                        bus[busIdx(1, nf, f)] = 5.0f;
+                        bus[busIdx(2, nf, f)] = 2.0f;
+                    }
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 800 && b < 1200) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        sumSq += static_cast<double>(l) * static_cast<double>(l);
+                        ++count;
+                    }
+                }
+            }
+            return rmsToDbv(static_cast<float>(sqrt(sumSq / static_cast<double>(count))));
+        };
+        const float cv1St = measureOneSemiTie(true);
+        const float midi1St = measureOneSemiTie(false);
+        assert(fabsf(cv1St - midi1St) < 0.5f);
+        assert(cv1St > untiedCvDbv + 4.0f);
+    }
+
+    // 2. Late or RC-settling Pitch CV within 3 ms after a gate rise does NOT hold the envelope:
+    //    both early (10..100 ms) and sustain (400..600 ms) RMS match an already-settled detached note.
+    {
+        auto measureDetached = [&](int pitchDelaySamples, float rcTauSec,
+                                   float& outEarlyDbv, float& outSusDbv) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureStrataRepro(alg, vals, true);
+
+            const float rcCoeff = (rcTauSec > 0.0f)
+                ? (1.0f - expf(-1.0f / (rcTauSec * sr)))
+                : 1.0f;
+            float filtPitch = 0.0f;
+            float filtGate = 5.0f;
+
+            // Play note 48 for 200 ms, then gate low for 500 ms so envelope is idle
+            for (int b = 0; b < 400; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f) {
+                    filtPitch += rcCoeff * (0.0f - filtPitch);
+                    filtGate += rcCoeff * (5.0f - filtGate);
+                    bus[busIdx(0, nf, f)] = filtPitch;
+                    bus[busIdx(1, nf, f)] = filtGate;
+                    bus[busIdx(2, nf, f)] = 2.0f;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            for (int b = 0; b < 1000; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f) {
+                    filtPitch += rcCoeff * (0.0f - filtPitch);
+                    filtGate += rcCoeff * (0.0f - filtGate);
+                    bus[busIdx(0, nf, f)] = filtPitch;
+                    bus[busIdx(1, nf, f)] = filtGate;
+                    bus[busIdx(2, nf, f)] = 2.0f;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+
+            // Detached note 55 (7/12 V) with optional late step or shared RC settle
+            double earlySq = 0.0, susSq = 0.0;
+            size_t earlyN = 0, susN = 0;
+            int sampleIdx = 0;
+            for (int b = 0; b < 1200; ++b) { // 600 ms
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f) {
+                    const float rawP = (sampleIdx >= pitchDelaySamples) ? (7.0f / 12.0f) : 0.0f;
+                    filtPitch += rcCoeff * (rawP - filtPitch);
+                    filtGate += rcCoeff * (5.0f - filtGate);
+                    bus[busIdx(0, nf, f)] = filtPitch;
+                    bus[busIdx(1, nf, f)] = filtGate;
+                    bus[busIdx(2, nf, f)] = 2.0f;
+                    ++sampleIdx;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 20 && b < 200) { // 10..100 ms
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        earlySq += static_cast<double>(l) * static_cast<double>(l);
+                        ++earlyN;
+                    }
+                } else if (b >= 800 && b < 1200) { // 400..600 ms
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        susSq += static_cast<double>(l) * static_cast<double>(l);
+                        ++susN;
+                    }
+                }
+            }
+            outEarlyDbv = rmsToDbv(static_cast<float>(sqrt(earlySq / static_cast<double>(earlyN))));
+            outSusDbv = rmsToDbv(static_cast<float>(sqrt(susSq / static_cast<double>(susN))));
+        };
+
+        float refEarly = 0.0f, refSus = 0.0f;
+        measureDetached(0, 0.0f, refEarly, refSus);
+
+        const int delays[] = { 1, 24, 120, 144 }; // 0.02 ms, 0.5 ms, 2.5 ms, 3.0 ms
+        for (size_t d = 0; d < sizeof(delays) / sizeof(delays[0]); ++d) {
+            float e = 0.0f, s = 0.0f;
+            measureDetached(delays[d], 0.0f, e, s);
+            assert(fabsf(e - refEarly) < 0.3f);
+            assert(fabsf(s - refSus) < 0.2f);
+        }
+
+        const float rcTaus[] = { 20.0e-6f, 50.0e-6f, 300.0e-6f };
+        for (size_t t = 0; t < sizeof(rcTaus) / sizeof(rcTaus[0]); ++t) {
+            float e = 0.0f, s = 0.0f;
+            measureDetached(0, rcTaus[t], e, s);
+            assert(fabsf(e - refEarly) < 0.3f);
+            assert(fabsf(s - refSus) < 0.2f);
+        }
+    }
+
+    // 3. Pitch CV noise below ~12 cents on a held note does NOT trigger a hold
+    {
+        struct NoiseGen {
+            uint32_t state;
+            explicit NoiseGen(uint32_t s) : state(s) {}
+            float next(float ampV) {
+                uint32_t x = state;
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                state = x;
+                const int32_t v = static_cast<int32_t>(x) >> 8;
+                return (static_cast<float>(v) * (1.0f / 8388608.0f)) * ampV;
+            }
+        };
+
+        const struct NoiseCase {
+            float ampCents;
+            bool alternating;
+            bool stepAt60ms;
+        } noiseCases[] = {
+            { 0.6f, false, false },  // +-0.5 mV uniform PRNG
+            { 5.0f, true, false },   // +-5 ct (10 ct p-p) alternating
+            { 10.0f, false, false }, // +-10 ct uniform PRNG
+            { 10.0f, true, false },  // +-10 ct alternating
+            { 12.0f, false, true },  // +12 ct step at 60 ms
+        };
+
+        for (size_t c = 0; c < sizeof(noiseCases) / sizeof(noiseCases[0]); ++c) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureStrataRepro(alg, vals, true);
+
+            NoiseGen rng(0x517CC1B7u + static_cast<uint32_t>(c));
+            const float ampV = noiseCases[c].ampCents / 1200.0f;
+            double sumSq = 0.0;
+            size_t count = 0;
+            int sIdx = 0;
+            for (int b = 0; b < 1200; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f) {
+                    float nV = 0.0f;
+                    if (noiseCases[c].stepAt60ms) {
+                        nV = (b >= 120) ? ampV : 0.0f;
+                    } else if (noiseCases[c].alternating) {
+                        nV = (sIdx & 1) ? ampV : -ampV;
+                    } else {
+                        nV = rng.next(ampV);
+                    }
+                    bus[busIdx(0, nf, f)] = nV;
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                    bus[busIdx(2, nf, f)] = 2.0f;
+                    ++sIdx;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 800 && b < 1200) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        sumSq += static_cast<double>(l) * static_cast<double>(l);
+                        ++count;
+                    }
+                }
+            }
+            const float noisyDbv = rmsToDbv(
+                static_cast<float>(sqrt(sumSq / static_cast<double>(count))));
+            assert(fabsf(noisyDbv - untiedCvDbv) < 0.3f);
+        }
+    }
+
+    // 4. MIDI Pitch Bend in BOTH CV mode and MIDI mode does NOT trigger a hold (even at +-12 st),
+    //    while still bending pitch and allowing a subsequent CV tie to hold.
+    {
+        const int16_t bendRanges[] = { 2, 12 };
+        for (size_t r = 0; r < sizeof(bendRanges) / sizeof(bendRanges[0]); ++r) {
+            for (int mode = 0; mode < 2; ++mode) { // 0=CV mode, 1=MIDI mode
+                const bool useCv = (mode == 0);
+                std::vector<int16_t> vals;
+                _NT_algorithm* alg = nullptr;
+                initFreshPlugin(factory, ptrs, req, vals, alg);
+                configureStrataRepro(alg, vals, useCv);
+                vals[kParamBendRange] = bendRanges[r];
+                factory->parameterChanged(alg, kParamBendRange);
+                if (!useCv)
+                    factory->midiMessage(alg, 0x90, 48, 80);
+
+                double sumSq = 0.0;
+                size_t count = 0;
+                for (int b = 0; b < 1200; ++b) {
+                    if (b == 120)
+                        factory->midiMessage(alg, 0xE0, 0x7F, 0x7F); // full up at 60 ms
+                    if (b == 400)
+                        factory->midiMessage(alg, 0xE0, 0x00, 0x40); // back to center at 200 ms
+                    memset(bus.data(), 0, bus.size() * sizeof(float));
+                    if (useCv) {
+                        for (size_t f = 0; f < nf; ++f) {
+                            bus[busIdx(0, nf, f)] = 0.0f;
+                            bus[busIdx(1, nf, f)] = 5.0f;
+                            bus[busIdx(2, nf, f)] = 2.0f;
+                        }
+                    }
+                    factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                    if (b >= 800 && b < 1200) {
+                        for (size_t f = 0; f < nf; ++f) {
+                            const float l = bus[busIdx(12, nf, f)];
+                            sumSq += static_cast<double>(l) * static_cast<double>(l);
+                            ++count;
+                        }
+                    }
+                }
+                const float bentDbv = rmsToDbv(
+                    static_cast<float>(sqrt(sumSq / static_cast<double>(count))));
+                assert(fabsf(bentDbv - untiedCvDbv) < 0.3f);
+            }
+        }
+
+        // Verify Pitch Bend actually bends pitch on clean sine Strata (CV & MIDI) without holding,
+        // and that a CV tie while Pitch Bend is held still engages the hold.
+        for (int mode = 0; mode < 2; ++mode) {
+            const bool useCv = (mode == 0);
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureCleanSinePatch(factory, alg, vals, kEngineStrata, 12);
+            vals[kParamSSustain] = 28;
+            vals[kParamSDecay] = 439; // default ~180 ms
+            vals[kParamZeroVoltNote] = 48;
+            vals[kParamBendRange] = 2;
+            factory->parameterChanged(alg, kParamSSustain);
+            factory->parameterChanged(alg, kParamSDecay);
+            factory->parameterChanged(alg, kParamZeroVoltNote);
+            factory->parameterChanged(alg, kParamBendRange);
+            if (useCv) {
+                vals[kParamPitchCv] = 1;
+                vals[kParamGateCv] = 2;
+            } else {
+                factory->midiMessage(alg, 0x90, 48, 80);
+            }
+
+            std::vector<float> bendCap;
+            double bendRmsSq = 0.0;
+            size_t bendRmsN = 0;
+            for (int b = 0; b < 1200; ++b) {
+                if (b == 120)
+                    factory->midiMessage(alg, 0xE0, 0x7F, 0x7F); // +2 st -> MIDI 50 = 146.83 Hz
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                if (useCv) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        bus[busIdx(0, nf, f)] = 0.0f;
+                        bus[busIdx(1, nf, f)] = 5.0f;
+                    }
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 800 && b < 1200) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        bendCap.push_back(l);
+                        bendRmsSq += static_cast<double>(l) * static_cast<double>(l);
+                        ++bendRmsN;
+                    }
+                }
+            }
+            const float bentHz = measureInterpolatedFreq(bendCap, 0, bendCap.size(), sr);
+            assert(fabsf(freqErrorCents(bentHz, 146.83238f)) < 5.0f);
+            const float bentSusRms = static_cast<float>(
+                sqrt(bendRmsSq / static_cast<double>(bendRmsN)));
+
+            // Compare against untied unbent sustain RMS (same clean sine patch, note 50)
+            std::vector<int16_t> refVals;
+            _NT_algorithm* refAlg = nullptr;
+            initFreshPlugin(factory, ptrs, req, refVals, refAlg);
+            configureCleanSinePatch(factory, refAlg, refVals, kEngineStrata, 12);
+            refVals[kParamSSustain] = 28;
+            refVals[kParamSDecay] = 439;
+            factory->parameterChanged(refAlg, kParamSSustain);
+            factory->parameterChanged(refAlg, kParamSDecay);
+            factory->midiMessage(refAlg, 0x90, 50, 80);
+            double refSq = 0.0;
+            size_t refN = 0;
+            for (int b = 0; b < 1200; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(refAlg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 800 && b < 1200) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        refSq += static_cast<double>(l) * static_cast<double>(l);
+                        ++refN;
+                    }
+                }
+            }
+            const float refSusRms = static_cast<float>(sqrt(refSq / static_cast<double>(refN)));
+            assert(fabsf(rmsToDbv(bentSusRms) - rmsToDbv(refSusRms)) < 0.2f);
+        }
+
+        // Held +2 st Pitch Bend followed by a CV tie at 60 ms STILL holds the envelope
+        {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureStrataRepro(alg, vals, true);
+            factory->midiMessage(alg, 0xE0, 0x7F, 0x7F); // bend held from start
+            double sumSq = 0.0;
+            size_t count = 0;
+            for (int b = 0; b < 1200; ++b) {
+                const float pv = (b >= 120) ? (7.0f / 12.0f) : 0.0f;
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f) {
+                    bus[busIdx(0, nf, f)] = pv;
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                    bus[busIdx(2, nf, f)] = 2.0f;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 800 && b < 1200) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        sumSq += static_cast<double>(l) * static_cast<double>(l);
+                        ++count;
+                    }
+                }
+            }
+            const float bendThenTieDbv = rmsToDbv(
+                static_cast<float>(sqrt(sumSq / static_cast<double>(count))));
+            assert(bendThenTieDbv > untiedNote55CvDbv + 3.5f);
+        }
+    }
+
+    // 5. Pitch glide timing in Strata is unchanged for both detached and tied notes (CV & MIDI)
+    {
+        auto measureStrataGlide = [&](bool useCv, bool tied, int16_t glideMs,
+                                      float& outEarlyHz, float& outEndHz) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureCleanSinePatch(factory, alg, vals, kEngineStrata, glideMs);
+            vals[kParamZeroVoltNote] = 48;
+            factory->parameterChanged(alg, kParamZeroVoltNote);
+            if (useCv) {
+                vals[kParamPitchCv] = 1;
+                vals[kParamGateCv] = 2;
+            }
+
+            // Note 1 at MIDI 60 (1 V, 261.63 Hz) for 200 ms
+            if (!useCv)
+                factory->midiMessage(alg, 0x90, 60, 80);
+            for (int b = 0; b < 400; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                if (useCv) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        bus[busIdx(0, nf, f)] = 1.0f;
+                        bus[busIdx(1, nf, f)] = 5.0f;
+                    }
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+
+            if (!tied) {
+                // Drop gate for 300 ms
+                if (!useCv)
+                    factory->midiMessage(alg, 0x80, 60, 0);
+                for (int b = 0; b < 600; ++b) {
+                    memset(bus.data(), 0, bus.size() * sizeof(float));
+                    if (useCv) {
+                        for (size_t f = 0; f < nf; ++f) {
+                            bus[busIdx(0, nf, f)] = 1.0f;
+                            bus[busIdx(1, nf, f)] = 0.0f;
+                        }
+                    }
+                    factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                }
+            }
+
+            // Note 2 at MIDI 72 (2 V, 523.25 Hz): capture 10..30 ms and 400..500 ms
+            if (!useCv)
+                factory->midiMessage(alg, 0x90, 72, 80);
+            std::vector<float> earlyCap, endCap;
+            for (int b = 0; b < 1000; ++b) { // 500 ms
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                if (useCv) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        bus[busIdx(0, nf, f)] = 2.0f;
+                        bus[busIdx(1, nf, f)] = 5.0f;
+                    }
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 20 && b < 60) {
+                    for (size_t f = 0; f < nf; ++f)
+                        earlyCap.push_back(bus[busIdx(12, nf, f)]);
+                } else if (b >= 800) {
+                    for (size_t f = 0; f < nf; ++f)
+                        endCap.push_back(bus[busIdx(12, nf, f)]);
+                }
+            }
+            outEarlyHz = measureInterpolatedFreq(earlyCap, 0, earlyCap.size(), sr);
+            outEndHz = measureInterpolatedFreq(endCap, 0, endCap.size(), sr);
+        };
+
+        float cvDetEarly = 0.0f, cvDetEnd = 0.0f;
+        float midiDetEarly = 0.0f, midiDetEnd = 0.0f;
+        float cvTieEarly = 0.0f, cvTieEnd = 0.0f;
+        float midiTieEarly = 0.0f, midiTieEnd = 0.0f;
+        measureStrataGlide(true, false, 90, cvDetEarly, cvDetEnd);
+        measureStrataGlide(false, false, 90, midiDetEarly, midiDetEnd);
+        measureStrataGlide(true, true, 90, cvTieEarly, cvTieEnd);
+        measureStrataGlide(false, true, 90, midiTieEarly, midiTieEnd);
+
+        // At Glide = 90 ms (tau = 30 ms), 10..30 ms mid-glide sits around ~387 Hz
+        // (vs 523.25 Hz if detached snapped). CV and MIDI trajectories match tightly.
+        assert(cvDetEarly > 365.0f && cvDetEarly < 410.0f);
+        assert(cvTieEarly > 365.0f && cvTieEarly < 410.0f);
+        assert(fabsf(freqErrorCents(cvDetEarly, midiDetEarly)) < 1.0f);
+        assert(fabsf(freqErrorCents(cvTieEarly, midiTieEarly)) < 1.0f);
+        assert(fabsf(freqErrorCents(cvDetEarly, cvTieEarly)) < 35.0f);
+        assert(fabsf(freqErrorCents(cvDetEnd, 523.25113f)) < 5.0f);
+        assert(fabsf(freqErrorCents(cvTieEnd, 523.25113f)) < 5.0f);
+        assert(fabsf(freqErrorCents(midiTieEnd, 523.25113f)) < 5.0f);
+
+        // At Glide = 0 ms, both detached and tied settle crisply onto 523.25 Hz
+        float g0DetEarly = 0.0f, g0DetEnd = 0.0f;
+        float g0TieEarly = 0.0f, g0TieEnd = 0.0f;
+        measureStrataGlide(true, false, 0, g0DetEarly, g0DetEnd);
+        measureStrataGlide(true, true, 0, g0TieEarly, g0TieEnd);
+        assert(fabsf(freqErrorCents(g0DetEarly, 523.25113f)) < 5.0f);
+        assert(fabsf(freqErrorCents(g0TieEnd, 523.25113f)) < 5.0f);
+    }
+
+    // 6. Verify CV tie vs MIDI tie match at 96 kHz as well (onset window scales with sample rate)
+    {
+        testSetSampleRate(96000u);
+        auto measureAt96k = [&](bool useCv) -> float {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureStrataRepro(alg, vals, useCv);
+            if (!useCv)
+                factory->midiMessage(alg, 0x90, 48, 80);
+            double sumSq = 0.0;
+            size_t count = 0;
+            for (int b = 0; b < 2400; ++b) { // 600 ms at 96 kHz (24 frames = 0.25 ms/block)
+                if (!useCv && b == 240) // 60 ms
+                    factory->midiMessage(alg, 0x90, 55, 80);
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                if (useCv) {
+                    const float pv = (b >= 240) ? (7.0f / 12.0f) : 0.0f;
+                    for (size_t f = 0; f < nf; ++f) {
+                        bus[busIdx(0, nf, f)] = pv;
+                        bus[busIdx(1, nf, f)] = 5.0f;
+                        bus[busIdx(2, nf, f)] = 2.0f;
+                    }
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 1600 && b < 2400) { // 400..600 ms
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        sumSq += static_cast<double>(l) * static_cast<double>(l);
+                        ++count;
+                    }
+                }
+            }
+            return rmsToDbv(static_cast<float>(sqrt(sumSq / static_cast<double>(count))));
+        };
+        const float cv96 = measureAt96k(true);
+        const float midi96 = measureAt96k(false);
+        assert(fabsf(cv96 - midi96) < 0.5f);
+        assert(cv96 > untiedNote55CvDbv + 4.0f);
+        testSetSampleRate(48000u);
+    }
+}
+
 int main() {
     assert(pluginEntry(kNT_selector_version, 0) == kNT_apiVersion13);
     assert(pluginEntry(kNT_selector_numFactories, 0) == 1);
@@ -3300,6 +4039,7 @@ int main() {
     testDetachedCvLateSettlingAndNoisyPitch(factory, ptrs, req);
     testLateAndSettlingAccentCvAllEngines(factory, ptrs, req);
     testBellFoundryLinearFmPitch(factory, ptrs, req);
+    testStrataCvTieHoldAndEdgeCases(factory, ptrs, req);
 
     free(dram);
     free(sram);

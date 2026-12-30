@@ -286,6 +286,7 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
     bool gateOut = false;
     bool retriggerOut = false;
     bool legatoOut = false;
+    float unbentPitch;
 
     const float midiBase = (activeMidiNote_ >= 0)
         ? static_cast<float>(activeMidiNote_)
@@ -315,12 +316,11 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
         midiPulseSamplesRemaining_ = 0;
 
         if (cv.hasPitchCv) {
-            lastMidiPitch_ = clampf(
-                zeroVoltMidiNote_ + cv.pitchCvVolts * 12.0f + bendSemis,
-                -24.0f, 144.0f);
+            unbentPitch = zeroVoltMidiNote_ + cv.pitchCvVolts * 12.0f;
         } else {
-            lastMidiPitch_ = clampf(midiBase + bendSemis, -24.0f, 144.0f);
+            unbentPitch = midiBase;
         }
+        lastMidiPitch_ = clampf(unbentPitch + bendSemis, -24.0f, 144.0f);
     } else {
         if (prevHasGateCv_) {
             cvGateHigh_ = false;
@@ -360,8 +360,10 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
         }
 
         const float transposeSemis = cv.hasPitchCv ? (cv.pitchCvVolts * 12.0f) : 0.0f;
-        lastMidiPitch_ = clampf(midiBase + transposeSemis + bendSemis, -24.0f, 144.0f);
+        unbentPitch = midiBase + transposeSemis;
+        lastMidiPitch_ = clampf(unbentPitch + bendSemis, -24.0f, 144.0f);
     }
+    const float clampedUnbentPitch = clampf(unbentPitch, -24.0f, 144.0f);
     prevHasGateCv_ = cv.hasGateCv;
 
     // Accent / Velocity
@@ -384,6 +386,7 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
     }
 
     out.midiPitch = lastMidiPitch_;
+    out.pitchBendSemis = lastMidiPitch_ - clampedUnbentPitch;
     out.gate = gateOut;
     out.retrigger = retriggerOut;
     out.legatoChange = legatoOut;

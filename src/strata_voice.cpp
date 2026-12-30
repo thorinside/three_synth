@@ -15,6 +15,12 @@ static const float kStrataDestScales[StrataVoice::kNumDestinations] = {
     0.72f,
 };
 
+// Brief onset window after a gate rise so late or analog-settling Pitch CV does not
+// prematurely freeze the envelope during attack, plus a held-pitch deadband (quarter-semitone,
+// covering up to +-12 ct peak noise around the settled reference) so CV noise does not trip hold.
+static const float kStrataOnsetWindowSec = 0.003f;
+static const float kStrataTieDeadbandCents = 25.0f;
+
 StrataParams::StrataParams()
     : waveA(0),
       waveB(1),
@@ -69,6 +75,9 @@ StrataVoice::StrataVoice()
       smoothEchoSend_(0.1596f),
       paramSmoothCoeff_(0.002f),
       currentFreqHz_(110.0f),
+      heldRefNoteCents_(-2400.0f),
+      onsetWindowSamples_(144),
+      onsetSamplesRemaining_(0),
       keyCv_(0.0f),
       randTarget_(0.0f),
       randSmooth_(0.0f),
@@ -97,6 +106,8 @@ void StrataVoice::reset(float sampleRate) {
         bTapBuf_[i] = 0.0f;
 
     currentFreqHz_ = 110.0f;
+    heldRefNoteCents_ = -2400.0f;
+    onsetSamplesRemaining_ = 0;
     keyCv_ = 0.0f;
     randTarget_ = 0.0f;
     randSmooth_ = 0.0f;
@@ -127,6 +138,11 @@ void StrataVoice::reset(float sampleRate) {
 void StrataVoice::setSampleRate(float sampleRate) {
     sampleRate_ = (sampleRate > 1000.0f) ? sampleRate : 48000.0f;
     paramSmoothCoeff_ = tauToCoeff(0.012f, sampleRate_);
+    onsetWindowSamples_ = static_cast<int>(kStrataOnsetWindowSec * sampleRate_ + 0.5f);
+    if (onsetWindowSamples_ < 1)
+        onsetWindowSamples_ = 1;
+    if (onsetSamplesRemaining_ > onsetWindowSamples_)
+        onsetSamplesRemaining_ = onsetWindowSamples_;
     int tap = static_cast<int>(128.0f * (sampleRate_ / 48000.0f) + 0.5f);
     if (tap < 1)
         tap = 1;
@@ -144,6 +160,7 @@ void StrataVoice::setParams(const StrataParams& params) {
 void StrataVoice::hardSilence() {
     envStage_ = kEnvFastRelease;
     prevGate_ = false;
+    onsetSamplesRemaining_ = 0;
 }
 
 void StrataVoice::syncOnActivate(const NoteControl& nc) {
@@ -160,12 +177,16 @@ void StrataVoice::syncOnActivate(const NoteControl& nc) {
     smoothEnvCents_ = clampf(params_.envOct, -4.0f, 6.0f) * 1200.0f;
     smoothPreDrive_ = 0.84f + clampf(params_.drive, 0.0f, 1.0f) * 4.6f;
     smoothEchoSend_ = clampf(params_.echoMix, 0.0f, 1.0f) * 0.84f;
+    const float unbentMidiPitch = nc.midiPitch - nc.pitchBendSemis;
     currentFreqHz_ = midiToHz(nc.midiPitch);
+    heldRefNoteCents_ = (unbentMidiPitch - 69.0f) * 100.0f;
+    onsetSamplesRemaining_ = 0;
     keyCv_ = (nc.midiPitch - 48.0f) * (1.0f / 36.0f);
     accentSmooth_ = clampf(nc.accent, 0.0f, 1.0f);
     accentHardSmooth_ = nc.accentFlag ? 1.0f : 0.0f;
     filterUpdateCounter_ = 0;
     prevGate_ = nc.gate;
+    isLegato_ = false;
     if (nc.gate) {
         envStage_ = kEnvDecay;
         envVal_ = clampf(params_.sustain, 0.2f, 1.0f);
@@ -218,23 +239,38 @@ void StrataVoice::processSample(const NoteControl& nc, StrataVoiceOutput& out) {
     // 2. Trigger / Legato / Release transitions
     const float targetFreqHz = midiToHz(nc.midiPitch);
     const float targetKeyCv = (nc.midiPitch - 48.0f) * (1.0f / 36.0f);
+    const float unbentNoteCents = ((nc.midiPitch - nc.pitchBendSemis) - 69.0f) * 100.0f;
 
     if (nc.retrigger) {
         randTarget_ = rng_.nextBipolar();
         isLegato_ = false;
+        onsetSamplesRemaining_ = onsetWindowSamples_;
+        heldRefNoteCents_ = unbentNoteCents;
         envStage_ = kEnvAttack;
         const float attSec = clampf(params_.attackSec, 0.003f, 2.5f);
         attackSamplesRemaining_ = static_cast<int>(attSec * sampleRate_ + 0.5f);
         if (attackSamplesRemaining_ < 1)
             attackSamplesRemaining_ = 1;
-    } else if (nc.gate && nc.legatoChange) {
-        // Strata-16.html: tied/legato cancels future envelope automation and holds current level
-        isLegato_ = true;
-        if (envStage_ == kEnvAttack || envStage_ == kEnvDecay)
-            envStage_ = kEnvHold;
-    } else if (nc.gate && prevGate_ && fabsf(targetFreqHz - currentFreqHz_) > 0.05f) {
-        isLegato_ = true;
-    } else if (!nc.gate && prevGate_) {
+    } else if (nc.gate) {
+        if (nc.legatoChange) {
+            // Strata-16.html: tied/legato cancels future envelope automation and holds current level
+            onsetSamplesRemaining_ = 0;
+            isLegato_ = true;
+            heldRefNoteCents_ = unbentNoteCents;
+            if (envStage_ == kEnvAttack || envStage_ == kEnvDecay)
+                envStage_ = kEnvHold;
+        } else if (onsetSamplesRemaining_ > 0) {
+            --onsetSamplesRemaining_;
+            heldRefNoteCents_ = unbentNoteCents;
+        } else if (prevGate_
+                   && fabsf(unbentNoteCents - heldRefNoteCents_) > kStrataTieDeadbandCents) {
+            isLegato_ = true;
+            heldRefNoteCents_ = unbentNoteCents;
+            if (envStage_ == kEnvAttack || envStage_ == kEnvDecay)
+                envStage_ = kEnvHold;
+        }
+    } else if (prevGate_) {
+        onsetSamplesRemaining_ = 0;
         if (envStage_ != kEnvFastRelease)
             envStage_ = kEnvRelease;
     }

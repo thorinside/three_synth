@@ -510,12 +510,168 @@ static void testStrataAccentBrightnessLevelAndBAudioFm() {
     assert(fabsf(voice.envValue() - envBeforeTie) < 0.01f);
 }
 
+static void testStrataCvTieHoldOnsetDeadbandAndPitchBend() {
+    const float rates[] = { 48000.0f, 96000.0f };
+    for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+        const float sr = rates[r];
+        const int srScale = static_cast<int>(sr / 48000.0f + 0.5f);
+
+        StrataParams p; // Copper Current defaults: att=5ms, dec=180ms, sus=0.28, rel=92ms, glide=12ms
+        for (int i = 0; i < 8; ++i)
+            p.routes[i].src = 0;
+        p.echoMix = 0.0f;
+
+        // 1. CV tie at 60 ms matches MIDI tie at 60 ms (~0.548) and stays held until gate falls
+        auto runTieCase = [&](bool useMidiLegato, bool doTie, float tiePitch,
+                              float& outEnvAt600ms, float& outEnvAfterRel,
+                              float& outEnvAfterRetrigPeak, float& outEnvAfterRetrigSus) {
+            StrataVoice voice;
+            voice.reset(sr);
+            voice.setParams(p);
+            NoteControl nc = {};
+            nc.midiPitch = 48.0f;
+            nc.gate = true;
+            nc.retrigger = true;
+            StrataVoiceOutput o;
+
+            const int tieSample = 2880 * srScale; // 60 ms
+            const int endSample = 28800 * srScale; // 600 ms
+            for (int i = 0; i < endSample; ++i) {
+                if (doTie && i == tieSample) {
+                    nc.midiPitch = tiePitch;
+                    nc.legatoChange = useMidiLegato;
+                }
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+                nc.legatoChange = false;
+            }
+            outEnvAt600ms = voice.envValue();
+
+            // Release for 400 ms
+            nc.gate = false;
+            for (int i = 0; i < 19200 * srScale; ++i)
+                voice.processSample(nc, o);
+            outEnvAfterRel = voice.envValue();
+
+            // Fresh gate rise retriggers full envelope and decays back to sustain
+            nc.gate = true;
+            nc.retrigger = true;
+            outEnvAfterRetrigPeak = 0.0f;
+            for (int i = 0; i < 28800 * srScale; ++i) {
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+                if (voice.envValue() > outEnvAfterRetrigPeak)
+                    outEnvAfterRetrigPeak = voice.envValue();
+            }
+            outEnvAfterRetrigSus = voice.envValue();
+        };
+
+        float cvEnv = 0.0f, cvRel = 0.0f, cvRetrigPeak = 0.0f, cvRetrigSus = 0.0f;
+        float midiEnv = 0.0f, midiRel = 0.0f, midiRetrigPeak = 0.0f, midiRetrigSus = 0.0f;
+        float untiedEnv = 0.0f, untiedRel = 0.0f, untiedRetrigPeak = 0.0f, untiedRetrigSus = 0.0f;
+        runTieCase(false, true, 55.0f, cvEnv, cvRel, cvRetrigPeak, cvRetrigSus);
+        runTieCase(true, true, 55.0f, midiEnv, midiRel, midiRetrigPeak, midiRetrigSus);
+        runTieCase(false, false, 48.0f, untiedEnv, untiedRel, untiedRetrigPeak, untiedRetrigSus);
+
+        assert(fabsf(untiedEnv - 0.28f) < 0.005f);
+        assert(midiEnv > 0.50f && midiEnv < 0.60f);
+        assert(fabsf(cvEnv - midiEnv) < 1.0e-4f);
+        assert(cvRel < 1.0e-4f);
+        assert(cvRetrigPeak > 0.90f);
+        assert(fabsf(cvRetrigSus - 0.28f) < 0.005f);
+
+        // 2. Late Pitch CV (0.5 ms and 2.5 ms) and RC-settling Pitch CV (50 us and 300 us) within
+        //    the 3 ms onset window do NOT hold the envelope
+        const int lateDelays[] = { 24 * srScale, 120 * srScale, 144 * srScale };
+        for (size_t d = 0; d < sizeof(lateDelays) / sizeof(lateDelays[0]); ++d) {
+            StrataVoice voice;
+            voice.reset(sr);
+            voice.setParams(p);
+            NoteControl nc = {};
+            nc.midiPitch = 48.0f;
+            nc.gate = true;
+            nc.retrigger = true;
+            StrataVoiceOutput o;
+            for (int i = 0; i < 4800 * srScale; ++i) {
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+            }
+            nc.gate = false;
+            for (int i = 0; i < 14400 * srScale; ++i)
+                voice.processSample(nc, o);
+
+            nc.gate = true;
+            nc.retrigger = true;
+            float peakEnv = 0.0f;
+            for (int i = 0; i < 28800 * srScale; ++i) {
+                nc.midiPitch = (i >= lateDelays[d]) ? 55.0f : 48.0f;
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+                if (voice.envValue() > peakEnv)
+                    peakEnv = voice.envValue();
+            }
+            assert(peakEnv > 0.90f);
+            assert(fabsf(voice.envValue() - 0.28f) < 0.005f);
+        }
+
+        // RC-settling Pitch CV + Gate CV (50 us and 300 us)
+        const float rcTaus[] = { 50.0e-6f, 300.0e-6f };
+        for (size_t t = 0; t < sizeof(rcTaus) / sizeof(rcTaus[0]); ++t) {
+            StrataVoice voice;
+            voice.reset(sr);
+            voice.setParams(p);
+            const float rcCoeff = 1.0f - expf(-1.0f / (rcTaus[t] * sr));
+            float filtPitchV = 0.0f;
+            float filtGateV = 0.0f;
+            bool gateHigh = false;
+            StrataVoiceOutput o;
+            NoteControl nc = {};
+            float peakEnv = 0.0f;
+            for (int i = 0; i < 28800 * srScale; ++i) {
+                filtPitchV += rcCoeff * ((7.0f / 12.0f) - filtPitchV);
+                filtGateV += rcCoeff * (5.0f - filtGateV);
+                const bool nextHigh = gateHigh ? (filtGateV >= 1.0f) : (filtGateV > 1.5f);
+                nc.retrigger = nextHigh && !gateHigh;
+                gateHigh = nextHigh;
+                nc.gate = gateHigh;
+                nc.midiPitch = 48.0f + filtPitchV * 12.0f;
+                voice.processSample(nc, o);
+                if (voice.envValue() > peakEnv)
+                    peakEnv = voice.envValue();
+            }
+            assert(peakEnv > 0.90f);
+            assert(fabsf(voice.envValue() - 0.28f) < 0.005f);
+        }
+
+        // 3. Pitch CV noise (+-10 ct alternating) and Pitch Bend (+2 st via pitchBendSemis) do NOT hold
+        {
+            StrataVoice voice;
+            voice.reset(sr);
+            voice.setParams(p);
+            NoteControl nc = {};
+            nc.gate = true;
+            nc.retrigger = true;
+            StrataVoiceOutput o;
+            for (int i = 0; i < 28800 * srScale; ++i) {
+                const float noiseSemis = ((i & 1) ? 10.0f : -10.0f) * 0.01f;
+                const float bendSemis = (i >= 2880 * srScale) ? 2.0f : 0.0f;
+                nc.midiPitch = 48.0f + noiseSemis + bendSemis;
+                nc.pitchBendSemis = bendSemis;
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+            }
+            assert(fabsf(voice.envValue() - 0.28f) < 0.005f);
+        }
+    }
+}
+
 int main() {
     testVectorPitchTrackingAndEnvelope();
     testVectorDetachedVsTiedGlide();
     testVectorLateSettlingAndNoisyDetachedCv();
     testVectorAccentAndPostFilterDrive();
     testStrataAccentBrightnessLevelAndBAudioFm();
+    testStrataCvTieHoldOnsetDeadbandAndPitchBend();
     puts("vector_strata_test: all tests passed");
     return 0;
 }

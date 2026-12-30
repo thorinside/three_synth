@@ -17,6 +17,7 @@ struct CvSample {
 
 struct NoteControl {
     float midiPitch;
+    float pitchBendSemis;
     bool gate;
     bool retrigger;
     bool legatoChange;
