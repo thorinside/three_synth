@@ -159,8 +159,7 @@ HalyardVoice::HalyardVoice()
       phaseLfo2_(0.0f),
       pitchCents_(-1200.0f),
       pitchTargetCents_(-1200.0f),
-      pitchStepCents_(0.0f),
-      pitchGlideSamples_(0),
+      pitchGlideActive_(false),
       rndValue_(0.0f),
       accValue_(0.0f),
       gateValue_(0.0f),
@@ -196,8 +195,7 @@ void HalyardVoice::reset(float sampleRate) {
     phaseLfo2_ = 0.0f;
     pitchCents_ = -1200.0f;
     pitchTargetCents_ = -1200.0f;
-    pitchStepCents_ = 0.0f;
-    pitchGlideSamples_ = 0;
+    pitchGlideActive_ = false;
     rndValue_ = 0.0f;
     accValue_ = 0.0f;
     gateValue_ = 0.0f;
@@ -262,7 +260,7 @@ void HalyardVoice::syncOnActivate(const NoteControl& nc) {
         prevOut_[i] = 0.0f;
     pitchCents_ = (nc.midiPitch - 60.0f) * 100.0f;
     pitchTargetCents_ = pitchCents_;
-    pitchGlideSamples_ = 0;
+    pitchGlideActive_ = false;
     accValue_ = nc.accent;
     modSmooth_ = nc.modCv;
     gateValue_ = nc.gate ? 1.0f : 0.0f;
@@ -379,54 +377,41 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
 
         // In Halyard: if legato mode is ON, non-overlapping notes snap pitch;
         // if legato mode is OFF, every note glides.
-        const float appliedGlide = params_.legato ? 0.0f : glideSec;
         pitchTargetCents_ = newTargetCents;
-        if (appliedGlide > 0.001f) {
-            pitchGlideSamples_ = static_cast<int>(appliedGlide * sampleRate_ + 0.5f);
-            if (pitchGlideSamples_ < 1)
-                pitchGlideSamples_ = 1;
-            pitchStepCents_ = (pitchTargetCents_ - pitchCents_)
-                / static_cast<float>(pitchGlideSamples_);
-        } else {
+        if (params_.legato || glideSec <= 0.0005f) {
             pitchCents_ = pitchTargetCents_;
-            pitchGlideSamples_ = 0;
+            pitchGlideActive_ = false;
+        } else {
+            pitchGlideActive_ = true;
         }
-    } else if (nc.gate && nc.legatoChange) {
+    } else if (nc.gate) {
         gateValue_ = 1.0f;
         pitchTargetCents_ = newTargetCents;
-        if (glideSec > 0.001f) {
-            pitchGlideSamples_ = static_cast<int>(glideSec * sampleRate_ + 0.5f);
-            if (pitchGlideSamples_ < 1)
-                pitchGlideSamples_ = 1;
-            pitchStepCents_ = (pitchTargetCents_ - pitchCents_)
-                / static_cast<float>(pitchGlideSamples_);
-        } else {
+        if (glideSec <= 0.0005f) {
             pitchCents_ = pitchTargetCents_;
-            pitchGlideSamples_ = 0;
+            pitchGlideActive_ = false;
+        } else if (nc.legatoChange || fabsf(pitchTargetCents_ - pitchCents_) > 1.0e-3f) {
+            pitchGlideActive_ = true;
         }
-    } else if (nc.gate && fabsf(newTargetCents - pitchTargetCents_) > 0.01f) {
-        // Continuous CV pitch tracking while gate stays high
-        pitchTargetCents_ = newTargetCents;
-        if (glideSec > 0.001f) {
-            pitchCents_ += tauToCoeff(glideSec / 3.0f, sampleRate_)
-                * (pitchTargetCents_ - pitchCents_);
-            pitchGlideSamples_ = 0;
-        } else {
-            pitchCents_ = pitchTargetCents_;
-            pitchGlideSamples_ = 0;
-        }
-    } else if (!nc.gate && prevGate_) {
+    } else if (prevGate_) {
         gateValue_ = 0.0f;
         env1_.noteOff(params_.e1ReleaseSec, sampleRate_);
         env2_.noteOff(params_.e2ReleaseSec, sampleRate_);
     }
     prevGate_ = nc.gate;
 
-    if (pitchGlideSamples_ > 0) {
-        pitchCents_ += pitchStepCents_;
-        --pitchGlideSamples_;
-        if (pitchGlideSamples_ == 0)
+    if (pitchGlideActive_) {
+        if (glideSec <= 0.0005f) {
             pitchCents_ = pitchTargetCents_;
+            pitchGlideActive_ = false;
+        } else {
+            pitchCents_ += tauToCoeff(glideSec / 3.0f, sampleRate_)
+                * (pitchTargetCents_ - pitchCents_);
+            if (fabsf(pitchTargetCents_ - pitchCents_) < 1.0e-3f) {
+                pitchCents_ = pitchTargetCents_;
+                pitchGlideActive_ = false;
+            }
+        }
     }
 
     // Smooth Vel/Mod lane (2 ms tau matching halyard-synth.html e.mod)

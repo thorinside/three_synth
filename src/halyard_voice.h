@@ -127,6 +127,7 @@ public:
 
     float env1Value() const { return env1_.value; }
     float env2Value() const { return env2_.value; }
+    float pitchCents() const { return pitchCents_; }
     float lastRingOut() const { return prevOut_[4]; }
     bool hasRingARoute() const { return hasRaRoute_; }
     bool hasRingBRoute() const { return hasRbRoute_; }
@@ -157,11 +158,10 @@ private:
     float phaseLfo1_;
     float phaseLfo2_;
 
-    // Linear pitch Line (cents around C4 = MIDI 60 = 261.6256 Hz)
+    // Smoothed pitch state (cents around C4 = MIDI 60 = 261.6256 Hz)
     float pitchCents_;
     float pitchTargetCents_;
-    float pitchStepCents_;
-    int pitchGlideSamples_;
+    bool pitchGlideActive_;
 
     float rndValue_;
     float accValue_;

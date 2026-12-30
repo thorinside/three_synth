@@ -225,11 +225,85 @@ static void testSquaredTaperAndDelayMod() {
     assert(fabsf(HalyardVoice::applyOutputLimiter(10.0f)) <= 0.991f);
 }
 
+static void testHeldGateGlideAndPitchBend() {
+    HalyardVoice voice;
+    const float sr = 48000.0f;
+    HalyardParams p;
+    p.o1Wave = 3; // Sine
+    p.mixVco1 = 1.0f;
+    p.cutoffHz = 12000.0f;
+    p.resonance = 0.0f;
+    p.drive = 0.0f;
+    p.glideSec = 0.100f; // 100 ms glide
+    p.legato = true;
+    p.e2AttackSec = 0.002f;
+    p.e2DecaySec = 0.040f;
+    p.e2Sustain = 0.4f;
+    voice.reset(sr);
+    voice.setParams(p);
+
+    // Trigger MIDI 48 (-1200 ct around C4) and let E2 settle at sustain (0.4)
+    NoteControl nc = {};
+    nc.midiPitch = 48.0f;
+    nc.gate = true;
+    nc.retrigger = true;
+    nc.accent = 1.0f;
+    nc.accentFlag = true;
+    for (int i = 0; i < 9600; ++i) { // 200 ms
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+        nc.retrigger = false;
+    }
+    assert(fabsf(voice.pitchCents() - (-1200.0f)) < 0.1f);
+    assert(fabsf(voice.env2Value() - 0.4f) < 0.02f);
+
+    // Step pitch to MIDI 60 (0 ct) while gate stays high (no retrigger, no legatoChange)
+    nc.midiPitch = 60.0f;
+    float maxEnvDuringStep = 0.0f;
+    for (int i = 0; i < 1200; ++i) { // 25 ms mid-glide
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+        if (voice.env2Value() > maxEnvDuringStep)
+            maxEnvDuringStep = voice.env2Value();
+    }
+    // Must be smoothly mid-glide (not snapped, not stuck at -1200) and no envelope retrigger
+    assert(voice.pitchCents() > -1000.0f && voice.pitchCents() < -100.0f);
+    assert(maxEnvDuringStep < 0.45f);
+
+    // After another 475 ms (500 ms total), must converge within 0.5 cent of target
+    for (int i = 0; i < 22800; ++i) {
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+        if (voice.env2Value() > maxEnvDuringStep)
+            maxEnvDuringStep = voice.env2Value();
+    }
+    assert(fabsf(voice.pitchCents() - 0.0f) < 0.5f);
+    assert(maxEnvDuringStep < 0.45f);
+
+    // Legato change to MIDI 67 (+700 ct), then pitch bend +200 ct arrives 30 ms into the glide
+    nc.midiPitch = 67.0f;
+    nc.legatoChange = true;
+    for (int i = 0; i < 1440; ++i) { // 30 ms
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+        nc.legatoChange = false;
+    }
+    assert(voice.pitchCents() > 100.0f && voice.pitchCents() < 650.0f);
+
+    nc.midiPitch = 69.0f; // +2 st bend arriving mid-legato-glide
+    for (int i = 0; i < 24000; ++i) { // 500 ms
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+    }
+    assert(fabsf(voice.pitchCents() - 900.0f) < 0.5f);
+}
+
 int main() {
     testRingNormalizationAndBellFoundry();
     testFourFilterModesAndMaxQStability();
     testEnvelopesPinContinuityAndAccentScaling();
     testSquaredTaperAndDelayMod();
+    testHeldGateGlideAndPitchBend();
     puts("halyard_voice_test: all tests passed");
     return 0;
 }

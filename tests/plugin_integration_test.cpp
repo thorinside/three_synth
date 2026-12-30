@@ -67,6 +67,230 @@ static inline size_t busIdx(size_t bus0Based, size_t nf, size_t frame) {
     return bus0Based * nf + frame;
 }
 
+static float measureDominantFreq(const std::vector<float>& samples, size_t start,
+                                 size_t count, float sr) {
+    int crossings = 0;
+    size_t firstIdx = 0;
+    size_t lastIdx = 0;
+    for (size_t i = start + 1; i < start + count && i < samples.size(); ++i) {
+        if (samples[i - 1] <= 0.0f && samples[i] > 0.0f) {
+            if (crossings == 0)
+                firstIdx = i;
+            lastIdx = i;
+            ++crossings;
+        }
+    }
+    if (crossings < 2 || lastIdx <= firstIdx)
+        return 0.0f;
+    return sr * static_cast<float>(crossings - 1) / static_cast<float>(lastIdx - firstIdx);
+}
+
+static void initFreshPlugin(const _NT_factory* factory,
+                            const _NT_algorithmMemoryPtrs& ptrs,
+                            const _NT_algorithmRequirements& req,
+                            std::vector<int16_t>& vals,
+                            _NT_algorithm*& alg) {
+    memset(ptrs.sram, 0, req.sram);
+    memset(ptrs.dram, 0, req.dram);
+    alg = factory->construct(ptrs, req, nullptr);
+    assert(alg != nullptr);
+    vals.resize(req.numParameters);
+    for (uint32_t i = 0; i < req.numParameters; ++i)
+        vals[i] = alg->parameters[i].def;
+    alg->v = vals.data();
+    alg->vIncludingCommon = vals.data();
+    for (uint32_t i = 0; i < req.numParameters; ++i)
+        factory->parameterChanged(alg, static_cast<int>(i));
+}
+
+static void configureCleanSinePatch(const _NT_factory* factory, _NT_algorithm* alg,
+                                    std::vector<int16_t>& vals, int engine, int16_t glideMs) {
+    auto setP = [&](int p, int16_t v) {
+        vals[static_cast<size_t>(p)] = v;
+        factory->parameterChanged(alg, p);
+    };
+    setP(kParamEngine, static_cast<int16_t>(engine));
+    setP(kParamVolume, 100);
+    setP(kParamOutputLMode, 1); // Replace
+    setP(kParamOutputRMode, 1); // Replace
+
+    if (engine == kEngineVector) {
+        setP(kParamVWaveA, 3); // Sine
+        setP(kParamVOctA, 2);  // 8'
+        setP(kParamVLevelA, 100);
+        setP(kParamVLevelB, 0);
+        setP(kParamVCutoff, kLogParamMax);
+        setP(kParamVReso, 0);
+        setP(kParamVDrive, 0);
+        setP(kParamVAttack, 0);
+        setP(kParamVSustain, 100);
+        setP(kParamVGlide, glideMs);
+        setP(kParamVEchoMix, 0);
+        for (int s = 0; s < 8; ++s)
+            setP(kParamVR1Src + s * 3, 0);
+    } else if (engine == kEngineHalyard) {
+        setP(kParamHO1Wave, 3); // Sine
+        setP(kParamHO1Oct, 2);  // 8'
+        setP(kParamHM1, 100);
+        setP(kParamHM2, 0);
+        setP(kParamHMs, 0);
+        setP(kParamHMn, 0);
+        setP(kParamHMr, 0);
+        setP(kParamHDrive, 0);
+        setP(kParamHCutoff, kLogParamMax);
+        setP(kParamHReso, 0);
+        setP(kParamHFltEnv, 0);
+        setP(kParamHE2Attack, 0);
+        setP(kParamHE2Decay, 200);
+        setP(kParamHE2Sustain, 50);
+        setP(kParamHGlide, glideMs);
+        setP(kParamHLegato, 1);
+        setP(kParamHDelayMix, 0);
+        setP(kParamHRevMix, 0);
+        for (int s = 0; s < 8; ++s)
+            setP(kParamHR1Src + s * 3, 0);
+    } else {
+        setP(kParamSWaveA, 3); // Sine
+        setP(kParamSMixAB, 0);
+        setP(kParamSSub, 0);
+        setP(kParamSNoise, 0);
+        setP(kParamSCutoff, kLogParamMax);
+        setP(kParamSReso, 0);
+        setP(kParamSEnvOct, 0);
+        setP(kParamSDrive, 0);
+        setP(kParamSAttack, 0);
+        setP(kParamSSustain, 100);
+        setP(kParamSGlide, glideMs);
+        setP(kParamSEchoMix, 0);
+        for (int s = 0; s < 8; ++s)
+            setP(kParamSR1Src + s * 3, 0);
+    }
+}
+
+static void testHeldGateGlideAndHalyardPitchBend(const _NT_factory* factory,
+                                                 const _NT_algorithmMemoryPtrs& ptrs,
+                                                 const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const float sr = 48000.0f;
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    // 1. Held-gate CV glide (0 V -> 1 V, Glide = 100 ms) across ALL three engines
+    for (int eng = 0; eng < kNumEngines; ++eng) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureCleanSinePatch(factory, alg, vals, eng, 100);
+        vals[kParamPitchCv] = 1;
+        vals[kParamGateCv] = 2;
+        vals[kParamZeroVoltNote] = 48; // C3 = 130.81 Hz
+        factory->parameterChanged(alg, kParamZeroVoltNote);
+
+        // Hold Gate=5V, Pitch=0V for 300 ms (600 blocks of 24 frames)
+        std::vector<float> capture;
+        capture.reserve(4800);
+        for (int b = 0; b < 600; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 0.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 400) {
+                for (size_t f = 0; f < nf; ++f)
+                    capture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float startFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+        assert(fabsf(startFreq - 130.81f) / 130.81f < 0.02f);
+
+        float sustainPeak = 0.0f;
+        for (size_t i = 0; i < capture.size(); ++i) {
+            if (fabsf(capture[i]) > sustainPeak)
+                sustainPeak = fabsf(capture[i]);
+        }
+
+        // Step Pitch CV to +1 V (MIDI 60 = 261.63 Hz) while Gate CV stays at 5 V
+        capture.clear();
+        float postStepPeak = 0.0f;
+        for (int b = 0; b < 1200; ++b) { // 600 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 1.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float v = bus[busIdx(12, nf, f)];
+                if (fabsf(v) > postStepPeak)
+                    postStepPeak = fabsf(v);
+                if (b >= 1000)
+                    capture.push_back(v);
+            }
+        }
+        const float endFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+        // Must reach 1 octave above start (261.63 Hz) within a few cents (< 0.3%)
+        assert(fabsf(endFreq - 261.63f) / 261.63f < 0.003f);
+        // On Halyard (sustain=50%), amplitude must NOT jump back to attack peak (no retrigger)
+        if (eng == kEngineHalyard) {
+            assert(postStepPeak < sustainPeak * 1.15f);
+        }
+    }
+
+    // 2. Halyard MIDI Pitch Bend with Glide = 100 ms (held note & mid-legato-glide)
+    {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureCleanSinePatch(factory, alg, vals, kEngineHalyard, 100);
+        vals[kParamBendRange] = 2;
+        factory->parameterChanged(alg, kParamBendRange);
+
+        // Hold MIDI 60 (261.63 Hz), send full pitch bend up (+2 st -> 293.66 Hz)
+        factory->midiMessage(alg, 0x90, 60, 100);
+        for (int b = 0; b < 100; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0xE0, 0x7F, 0x7F);
+        std::vector<float> capture;
+        for (int b = 0; b < 1200; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 1000) {
+                for (size_t f = 0; f < nf; ++f)
+                    capture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float bentFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+        assert(fabsf(bentFreq - 293.66f) / 293.66f < 0.003f);
+
+        // Center pitch bend, start legato glide 60 -> 67, send full bend up 30 ms into glide
+        factory->midiMessage(alg, 0xE0, 0x00, 0x40);
+        for (int b = 0; b < 1000; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0x90, 67, 100); // overlapping legato note
+        for (int b = 0; b < 60; ++b) {            // 30 ms into 100 ms glide
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0xE0, 0x7F, 0x7F); // +2 st bend -> MIDI 69 = 440.00 Hz
+        capture.clear();
+        for (int b = 0; b < 1200; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 1000) {
+                for (size_t f = 0; f < nf; ++f)
+                    capture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float legatoBentFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+        assert(fabsf(legatoBentFreq - 440.0f) / 440.0f < 0.003f);
+    }
+}
+
 int main() {
     assert(pluginEntry(kNT_selector_version, 0) == kNT_apiVersion13);
     assert(pluginEntry(kNT_selector_numFactories, 0) == 1);
@@ -328,6 +552,8 @@ int main() {
         }
         assert(maxStepDiff < 5.0f);
     }
+
+    testHeldGateGlideAndHalyardPitchBend(factory, ptrs, req);
 
     free(dram);
     free(sram);
