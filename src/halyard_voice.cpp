@@ -178,6 +178,7 @@ HalyardVoice::HalyardVoice()
       smoothFenv_(0.25f),
       smoothFkey_(0.3f),
       smoothTrim_(1.0f),
+      smoothDelayMix_(0.0f),
       paramSmoothCoeff_(0.002f),
       filterUpdateCounter_(0),
       rng_(0x48414C59u) {
@@ -228,6 +229,7 @@ void HalyardVoice::reset(float sampleRate) {
     smoothFenv_ = params_.filterEnv;
     smoothFkey_ = params_.keyTrack;
     smoothTrim_ = params_.trim;
+    smoothDelayMix_ = clampf(params_.delayMix, 0.0f, 1.0f);
 }
 
 void HalyardVoice::setSampleRate(float sampleRate) {
@@ -276,6 +278,7 @@ void HalyardVoice::syncOnActivate(const NoteControl& nc) {
     smoothFenv_ = clampf(params_.filterEnv, -1.0f, 1.0f);
     smoothFkey_ = clampf(params_.keyTrack, 0.0f, 1.0f);
     smoothTrim_ = clampf(params_.trim, 0.05f, 4.0f);
+    smoothDelayMix_ = clampf(params_.delayMix, 0.0f, 1.0f);
     pitchCents_ = (nc.midiPitch - 60.0f) * 100.0f;
     pitchTargetCents_ = pitchCents_;
     pitchGlideActive_ = false;
@@ -363,6 +366,7 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
     const float tFenv = clampf(params_.filterEnv, -1.0f, 1.0f);
     const float tFkey = clampf(params_.keyTrack, 0.0f, 1.0f);
     const float tTrim = clampf(params_.trim, 0.05f, 4.0f);
+    const float tDelayMix = clampf(params_.delayMix, 0.0f, 1.0f);
 
     smoothPw1_ += paramSmoothCoeff_ * (tPw1 - smoothPw1_);
     smoothPw2_ += paramSmoothCoeff_ * (tPw2 - smoothPw2_);
@@ -377,6 +381,7 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
     smoothFenv_ += paramSmoothCoeff_ * (tFenv - smoothFenv_);
     smoothFkey_ += paramSmoothCoeff_ * (tFkey - smoothFkey_);
     smoothTrim_ += paramSmoothCoeff_ * (tTrim - smoothTrim_);
+    smoothDelayMix_ += paramSmoothCoeff_ * (tDelayMix - smoothDelayMix_);
 
     // 2. Pitch glide & note triggers
     const float newTargetCents = (nc.midiPitch - 60.0f) * 100.0f;
@@ -655,6 +660,7 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
 
     out.dryL = ampOut * gainL * smoothTrim_;
     out.dryR = ampOut * gainR * smoothTrim_;
+    out.delaySend = 0.5f * (out.dryL + out.dryR) * smoothDelayMix_;
     out.delayModSec = clampf(dlyMod, -0.05f, 0.05f);
 
     // Save outputs for next sample's feedback edges

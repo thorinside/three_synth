@@ -74,8 +74,9 @@ struct HalyardParams {
 };
 
 struct HalyardVoiceOutput {
-    float dryL;        // Post-trim stereo left feeding master + delay + reverb
-    float dryR;        // Post-trim stereo right feeding master + delay + reverb
+    float dryL;        // Post-trim stereo left feeding master + reverb
+    float dryR;        // Post-trim stereo right feeding master + reverb
+    float delaySend;   // Pre-scaled mono delay send signal (monoDry * delayMix)
     float delayModSec; // Delay time modulation in seconds (from 'dly' input)
 };
 
@@ -183,6 +184,7 @@ private:
     float smoothFenv_;
     float smoothFkey_;
     float smoothTrim_;
+    float smoothDelayMix_;
     float paramSmoothCoeff_;
 
     HalyardEnv env1_;

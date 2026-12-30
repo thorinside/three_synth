@@ -1090,6 +1090,292 @@ static void testEngineSwitchClickSafety(const _NT_factory* factory,
     }
 }
 
+static void testEngineSwitchDelayTailScaling(const _NT_factory* factory,
+                                             const _NT_algorithmMemoryPtrs& ptrs,
+                                             const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    // 1. Silent case: Halyard with Delay Mix 0%, Reverb Mix 0%, min E2 Release -> switch to Vector/Strata
+    const int targets[2] = { kEngineVector, kEngineStrata };
+    for (int t = 0; t < 2; ++t) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        auto setP = [&](int p, int16_t v) {
+            vals[static_cast<size_t>(p)] = v;
+            factory->parameterChanged(alg, p);
+        };
+        setP(kParamEngine, kEngineHalyard);
+        setP(kParamOutputLMode, 1);
+        setP(kParamOutputRMode, 1);
+        setP(kParamHDelayMix, 0);
+        setP(kParamHRevMix, 0);
+        setP(kParamHE2Release, 0);
+        setP(kParamVEchoMix, 0);
+        setP(kParamSEchoMix, 0);
+        for (int s = 0; s < 8; ++s) {
+            setP(kParamVR1Src + s * 3, 0);
+            setP(kParamSR1Src + s * 3, 0);
+        }
+
+        // Play MIDI 60 for 150 ms
+        factory->midiMessage(alg, 0x90, 60, 110);
+        float notePeak = 0.0f;
+        for (int b = 0; b < 300; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float v = fabsf(bus[busIdx(12, nf, f)]);
+                if (v > notePeak)
+                    notePeak = v;
+            }
+        }
+        assert(notePeak > 0.3f);
+
+        // Release and wait 100 ms; confirm silence in last 20 ms before switch
+        factory->midiMessage(alg, 0x80, 60, 0);
+        float preSwitchPeak = 0.0f;
+        for (int b = 0; b < 200; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 160) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = fabsf(bus[busIdx(12, nf, f)]);
+                    const float r = fabsf(bus[busIdx(13, nf, f)]);
+                    const float m = l > r ? l : r;
+                    if (m > preSwitchPeak)
+                        preSwitchPeak = m;
+                }
+            }
+        }
+        assert(preSwitchPeak < 1.0e-3f);
+
+        // Switch to Vector or Strata with no note held; render 1000 ms (multiple delay periods)
+        setP(kParamEngine, static_cast<int16_t>(targets[t]));
+        float postSwitchPeak = 0.0f;
+        for (int b = 0; b < 2000; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float l = fabsf(bus[busIdx(12, nf, f)]);
+                const float r = fabsf(bus[busIdx(13, nf, f)]);
+                const float m = l > r ? l : r;
+                if (m > postSwitchPeak)
+                    postSwitchPeak = m;
+            }
+        }
+        assert(postSwitchPeak < 1.0e-3f);
+    }
+
+    // 2. Audible echo tail bridging: Halyard -> Vector/Strata (incoming Echo Mix = 0%)
+    for (int t = 0; t < 2; ++t) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        auto setP = [&](int p, int16_t v) {
+            vals[static_cast<size_t>(p)] = v;
+            factory->parameterChanged(alg, p);
+        };
+        setP(kParamEngine, kEngineHalyard);
+        setP(kParamOutputLMode, 1);
+        setP(kParamOutputRMode, 1);
+        setP(kParamHE2Release, 0);
+        setP(kParamHDelayTime, 120);
+        setP(kParamHDelayFb, 65);
+        setP(kParamHDelayMix, 70);
+        setP(kParamHRevMix, 0);
+        setP(kParamVEchoTime, 120);
+        setP(kParamVEchoRepeat, 65);
+        setP(kParamVEchoMix, 0);
+        setP(kParamSEchoTime, 120);
+        setP(kParamSEchoRegen, 65);
+        setP(kParamSEchoMix, 0);
+        for (int s = 0; s < 8; ++s) {
+            setP(kParamVR1Src + s * 3, 0);
+            setP(kParamSR1Src + s * 3, 0);
+        }
+
+        // Play 80 ms note, release, wait 100 ms so dry voice ends and echo #1 is ringing
+        factory->midiMessage(alg, 0x90, 60, 110);
+        for (int b = 0; b < 160; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0x80, 60, 0);
+        float preEchoPeak = 0.0f;
+        for (int b = 0; b < 240; ++b) { // 120 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 120) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > preEchoPeak)
+                        preEchoPeak = v;
+                }
+            }
+        }
+        assert(preEchoPeak > 0.25f);
+
+        // Switch to Vector or Strata; echo tail must continue at comparable level (not cleared)
+        setP(kParamEngine, static_cast<int16_t>(targets[t]));
+        float postEchoPeak = 0.0f;
+        for (int b = 0; b < 300; ++b) { // 150 ms (>1 echo repeat)
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 60) { // after 30 ms (> 12 ms crossfade)
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > postEchoPeak)
+                        postEchoPeak = v;
+                }
+            }
+        }
+        assert(postEchoPeak > preEchoPeak * 0.30f);
+        assert(postEchoPeak < preEchoPeak * 1.60f);
+    }
+
+    // 3. Reverse audible tail bridging: Vector/Strata -> Halyard (with H: Delay Mix = 0%, Reverb Mix = 0%)
+    for (int src = 0; src < 2; ++src) {
+        const int srcEng = targets[src];
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        auto setP = [&](int p, int16_t v) {
+            vals[static_cast<size_t>(p)] = v;
+            factory->parameterChanged(alg, p);
+        };
+        setP(kParamEngine, static_cast<int16_t>(srcEng));
+        setP(kParamOutputLMode, 1);
+        setP(kParamOutputRMode, 1);
+        setP(kParamVRelease, 0);
+        setP(kParamVEchoTime, 120);
+        setP(kParamVEchoRepeat, 65);
+        setP(kParamVEchoMix, 70);
+        setP(kParamSRelease, 0);
+        setP(kParamSEchoTime, 120);
+        setP(kParamSEchoRegen, 65);
+        setP(kParamSEchoMix, 70);
+        setP(kParamHDelayTime, 120);
+        setP(kParamHDelayFb, 65);
+        setP(kParamHDelayMix, 0); // default 0% must NOT mute an already-audible echo tail
+        setP(kParamHRevMix, 0);
+        for (int s = 0; s < 8; ++s) {
+            setP(kParamVR1Src + s * 3, 0);
+            setP(kParamSR1Src + s * 3, 0);
+        }
+
+        // Play 80 ms note, release, measure echo #1 peak after dry voice ends
+        factory->midiMessage(alg, 0x90, 60, 110);
+        for (int b = 0; b < 160; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0x80, 60, 0);
+        float preEchoPeak = 0.0f;
+        for (int b = 0; b < 240; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 120) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > preEchoPeak)
+                        preEchoPeak = v;
+                }
+            }
+        }
+        assert(preEchoPeak > 0.20f);
+
+        // Switch to Halyard (Delay Mix 0%); check echo continues past 30..180 ms
+        setP(kParamEngine, kEngineHalyard);
+        float postEchoPeak = 0.0f;
+        for (int b = 0; b < 360; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 60) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > postEchoPeak)
+                        postEchoPeak = v;
+                }
+            }
+        }
+        assert(postEchoPeak > preEchoPeak * 0.30f);
+        assert(postEchoPeak < preEchoPeak * 2.00f);
+    }
+
+    // 4. Within Halyard: H: Delay Mix controls both echo level and echo's share of reverb input
+    {
+        auto measureHalyardEcho = [&](int16_t delayMixPct, int16_t revMixPct,
+                                      int16_t delayTimeMs, float& outEchoPeak,
+                                      float& outStereoDiffRms) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            auto setP = [&](int p, int16_t v) {
+                vals[static_cast<size_t>(p)] = v;
+                factory->parameterChanged(alg, p);
+            };
+            setP(kParamEngine, kEngineHalyard);
+            setP(kParamOutputLMode, 1);
+            setP(kParamOutputRMode, 1);
+            setP(kParamHE2Release, 0);
+            setP(kParamHDelayTime, delayTimeMs);
+            setP(kParamHDelayFb, 0);
+            setP(kParamHDelayMix, delayMixPct);
+            setP(kParamHRevDecay, 0); // 0.3 s fast decay so dry reverb drops before 500 ms echo
+            setP(kParamHRevMix, revMixPct);
+
+            // Short 40 ms note
+            factory->midiMessage(alg, 0x90, 60, 110);
+            for (int b = 0; b < 80; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            factory->midiMessage(alg, 0x80, 60, 0);
+
+            const int startBlock = static_cast<int>(delayTimeMs) * 2 - 80;
+            const int endBlock = startBlock + 260;
+            outEchoPeak = 0.0f;
+            double diffSq = 0.0;
+            size_t diffCount = 0;
+            for (int b = 0; b < endBlock; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= startBlock) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float l = bus[busIdx(12, nf, f)];
+                        const float r = bus[busIdx(13, nf, f)];
+                        const float m = fabsf(l) > fabsf(r) ? fabsf(l) : fabsf(r);
+                        if (m > outEchoPeak)
+                            outEchoPeak = m;
+                        const double d = static_cast<double>(l - r);
+                        diffSq += d * d;
+                        ++diffCount;
+                    }
+                }
+            }
+            outStereoDiffRms = sqrtf(static_cast<float>(diffSq / static_cast<double>(diffCount)));
+        };
+
+        float peak0 = 0.0f, peak35 = 0.0f, peak70 = 0.0f, dummy = 0.0f;
+        measureHalyardEcho(0, 0, 150, peak0, dummy);
+        measureHalyardEcho(35, 0, 150, peak35, dummy);
+        measureHalyardEcho(70, 0, 150, peak70, dummy);
+        assert(peak0 < 1.0e-3f);
+        assert(peak35 > 0.15f);
+        assert(peak70 > peak35 * 1.5f);
+
+        // Stereo difference |L - R| isolates reverb response when the 500 ms echo arrives
+        float revDiff0 = 0.0f, revDiff80 = 0.0f;
+        measureHalyardEcho(0, 80, 500, dummy, revDiff0);
+        measureHalyardEcho(80, 80, 500, dummy, revDiff80);
+        assert(revDiff80 > 0.05f);
+        assert(revDiff80 > revDiff0 * 3.0f);
+    }
+}
+
 static void testSustainPedalReleaseTailsAndLatch(const _NT_factory* factory,
                                                  const _NT_algorithmMemoryPtrs& ptrs,
                                                  const _NT_algorithmRequirements& req) {
@@ -1621,6 +1907,7 @@ int main() {
     testMidiReleasePitchWithPitchCvTranspose(factory, ptrs, req);
     testAccentThresholdAcrossAllEngines(factory, ptrs, req);
     testEngineSwitchClickSafety(factory, ptrs, req);
+    testEngineSwitchDelayTailScaling(factory, ptrs, req);
     testSustainPedalReleaseTailsAndLatch(factory, ptrs, req);
 
     free(dram);

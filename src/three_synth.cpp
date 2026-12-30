@@ -475,8 +475,8 @@ static void pushFxSettings(ThreeAlgorithm* alg, int engine) {
         fx.delayTimeMs = alg->vectorParams.echoTimeMs;
         fx.delayFeedback = alg->vectorParams.echoFbPct * 0.01f;
         fx.delayLpHz = 3600.0f;
-        fx.delaySendGain = alg->vectorParams.echoMixPct * 0.01f;
-        fx.delayReturnGain = 0.83f;
+        fx.delaySendGain = alg->vectorParams.echoMixPct * 0.01f * 0.83f;
+        fx.delayReturnGain = 1.0f;
         fx.delayToReverbGain = 0.0f;
         fx.updateReverbDecay = false;
         fx.reverbSendGain = 0.0f;
@@ -486,9 +486,9 @@ static void pushFxSettings(ThreeAlgorithm* alg, int engine) {
         fx.delayTimeMs = alg->halyardParams.delayTimeMs;
         fx.delayFeedback = alg->halyardParams.delayFb;
         fx.delayLpHz = 3600.0f;
-        fx.delaySendGain = 1.0f;
-        fx.delayReturnGain = alg->halyardParams.delayMix;
-        fx.delayToReverbGain = alg->halyardParams.delayMix;
+        fx.delaySendGain = alg->halyardParams.delayMix;
+        fx.delayReturnGain = 1.0f;
+        fx.delayToReverbGain = 1.0f;
         fx.updateReverbDecay = true;
         fx.reverbSendGain = 1.0f;
         fx.reverbDecaySec = alg->halyardParams.reverbDecay;
@@ -524,7 +524,7 @@ static void renderEngineSample(ThreeAlgorithm* alg, int engine, const NoteContro
         alg->halyardVoice.processSample(nc, ho);
         dryL = ho.dryL;
         dryR = ho.dryR;
-        delaySend = 0.5f * (ho.dryL + ho.dryR);
+        delaySend = ho.delaySend;
         delayModSec = ho.delayModSec;
     } else {
         StrataVoiceOutput so;

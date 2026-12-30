@@ -336,7 +336,9 @@ void VectorVoice::processSample(const NoteControl& nc, VectorVoiceOutput& out) {
     const float modAmp = clampf(0.87f + dst[3], 0.0f, 2.5f);
     const float vca = post * modAmp * envVal_ * accentAmpSmooth_;
 
-    const float echoSendGain = clampf(smoothEchoMix_ + dst[4], 0.0f, 2.0f);
+    // Fold Vector-16.html's fixed 0.83 wet return gain onto the send so all three engines
+    // share a unity delay-buffer scale across switches.
+    const float echoSendGain = clampf(smoothEchoMix_ + dst[4], 0.0f, 2.0f) * 0.83f;
 
     out.dry = vca;
     out.delaySend = vca * echoSendGain;
