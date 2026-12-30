@@ -64,6 +64,7 @@ VectorVoice::VectorVoice()
       smoothEchoMix_(0.12f),
       paramSmoothCoeff_(0.002f),
       noteCents_(-2100.0f),
+      lastTargetNoteCents_(-2100.0f),
       keyCv_(0.0f),
       randTarget_(0.0f),
       randSmooth_(0.0f),
@@ -85,6 +86,7 @@ void VectorVoice::reset(float sampleRate) {
     phaseB_ = 0.0f;
     lfoPhase_ = 0.0f;
     noteCents_ = -2100.0f;
+    lastTargetNoteCents_ = -2100.0f;
     keyCv_ = 0.0f;
     randTarget_ = 0.0f;
     randSmooth_ = 0.0f;
@@ -140,11 +142,13 @@ void VectorVoice::syncOnActivate(const NoteControl& nc) {
     smoothLfoDepth_ = clampf(params_.lfoDepthPct, 0.0f, 100.0f) * 0.01f;
     smoothEchoMix_ = clampf(params_.echoMixPct, 0.0f, 85.0f) * 0.01f;
     noteCents_ = (nc.midiPitch - 69.0f) * 100.0f;
+    lastTargetNoteCents_ = noteCents_;
     keyCv_ = clampf((nc.midiPitch - 48.0f) * (1.0f / 24.0f), -1.0f, 1.0f);
     accentSmooth_ = clampf(nc.accent, 0.0f, 1.0f);
     accentAmpSmooth_ = nc.accentFlag ? 1.0f : 0.79f;
     filterUpdateCounter_ = 0;
     prevGate_ = nc.gate;
+    isSliding_ = false;
     if (nc.gate) {
         envStage_ = kEnvDecay;
         envVal_ = clampf(params_.sustainPct * 0.01f, 0.2f, 1.0f);
@@ -202,13 +206,16 @@ void VectorVoice::processSample(const NoteControl& nc, VectorVoiceOutput& out) {
         attackSamplesRemaining_ = static_cast<int>(attMs * 0.001f * sampleRate_ + 0.5f);
         if (attackSamplesRemaining_ < 1)
             attackSamplesRemaining_ = 1;
-    } else if (nc.gate && (nc.legatoChange || (prevGate_ && fabsf(targetNoteCents - noteCents_) > 0.5f))) {
+    } else if (nc.gate
+               && (nc.legatoChange
+                   || (prevGate_ && fabsf(targetNoteCents - lastTargetNoteCents_) > 0.5f))) {
         isSliding_ = true;
     } else if (!nc.gate && prevGate_) {
         if (envStage_ != kEnvFastRelease)
             envStage_ = kEnvRelease;
     }
     prevGate_ = nc.gate || nc.retrigger;
+    lastTargetNoteCents_ = targetNoteCents;
 
     // Pitch & key slew
     const float slewTau = isSliding_

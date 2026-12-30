@@ -291,6 +291,222 @@ static void testHeldGateGlideAndHalyardPitchBend(const _NT_factory* factory,
     }
 }
 
+static void testVectorDetachedVsTiedGlide(const _NT_factory* factory,
+                                          const _NT_algorithmMemoryPtrs& ptrs,
+                                          const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const float sr = 48000.0f;
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    // 1. CV/Gate detached vs tied notes at V: Glide = 400 ms
+    {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureCleanSinePatch(factory, alg, vals, kEngineVector, 400);
+        vals[kParamPitchCv] = 1;
+        vals[kParamGateCv] = 2;
+        vals[kParamZeroVoltNote] = 48; // 0 V = C3, 1 V = 261.63 Hz, 2 V = 523.25 Hz
+        vals[kParamVDecay] = 150;
+        vals[kParamVSustain] = 50;
+        factory->parameterChanged(alg, kParamZeroVoltNote);
+        factory->parameterChanged(alg, kParamVDecay);
+        factory->parameterChanged(alg, kParamVSustain);
+
+        // Hold 1 V for 300 ms
+        for (int b = 0; b < 600; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 1.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+
+        // Gate low for 500 ms
+        for (int b = 0; b < 1000; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f)
+                bus[busIdx(0, nf, f)] = 1.0f;
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+
+        // Detached new note at 2 V (523.25 Hz): measure 10..50 ms (blocks 20..100)
+        std::vector<float> capture;
+        for (int b = 0; b < 100; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 2.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 20) {
+                for (size_t f = 0; f < nf; ++f)
+                    capture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float detachedCvFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+        assert(fabsf(detachedCvFreq - 523.25f) / 523.25f < 0.004f);
+
+        // Let sustain settle at 50%
+        float sustainPeak = 0.0f;
+        for (int b = 0; b < 800; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 2.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 700) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > sustainPeak)
+                        sustainPeak = v;
+                }
+            }
+        }
+
+        // Held-gate Pitch CV change 2 V -> 1 V (523.25 Hz -> 261.63 Hz): must glide, no retrigger
+        capture.clear();
+        std::vector<float> finalCapture;
+        float postStepPeak = 0.0f;
+        for (int b = 0; b < 1800; ++b) { // 900 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 1.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float v = bus[busIdx(12, nf, f)];
+                if (fabsf(v) > postStepPeak)
+                    postStepPeak = fabsf(v);
+                if (b >= 20 && b < 100)
+                    capture.push_back(v);
+                if (b >= 1600)
+                    finalCapture.push_back(v);
+            }
+        }
+        const float tiedEarlyFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+        const float tiedEndFreq = measureDominantFreq(finalCapture, 0, finalCapture.size(), sr);
+        assert(tiedEarlyFreq < 490.0f && tiedEarlyFreq > 320.0f);
+        assert(fabsf(tiedEndFreq - 261.63f) / 261.63f < 0.004f);
+        assert(postStepPeak < sustainPeak * 1.15f);
+
+        // Continuous slow Pitch CV ramp on held gate (1.0 V -> 1.5 V over 150 ms -> 369.99 Hz)
+        finalCapture.clear();
+        for (int b = 0; b < 1600; ++b) { // 800 ms
+            const float ramp = (b < 300) ? (static_cast<float>(b) / 300.0f) : 1.0f;
+            const float cvV = 1.0f + 0.5f * ramp;
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = cvV;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 1400) {
+                for (size_t f = 0; f < nf; ++f)
+                    finalCapture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float rampEndFreq = measureDominantFreq(finalCapture, 0, finalCapture.size(), sr);
+        assert(fabsf(rampEndFreq - 369.99f) / 369.99f < 0.004f);
+    }
+
+    // 2. MIDI detached, overlapping legato, and Pitch Bend at V: Glide = 400 ms
+    {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureCleanSinePatch(factory, alg, vals, kEngineVector, 400);
+        vals[kParamVDecay] = 150;
+        vals[kParamVSustain] = 50;
+        vals[kParamBendRange] = 2;
+        factory->parameterChanged(alg, kParamVDecay);
+        factory->parameterChanged(alg, kParamVSustain);
+        factory->parameterChanged(alg, kParamBendRange);
+
+        // Play MIDI 60 (261.63 Hz), release, wait 500 ms
+        factory->midiMessage(alg, 0x90, 60, 100);
+        for (int b = 0; b < 600; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0x80, 60, 0);
+        for (int b = 0; b < 1000; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+
+        // Detached MIDI 72 (523.25 Hz): measure 10..50 ms
+        factory->midiMessage(alg, 0x90, 72, 100);
+        std::vector<float> capture;
+        for (int b = 0; b < 100; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 20) {
+                for (size_t f = 0; f < nf; ++f)
+                    capture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float detachedMidiFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+        assert(fabsf(detachedMidiFreq - 523.25f) / 523.25f < 0.004f);
+
+        // Let sustain settle
+        float sustainPeak = 0.0f;
+        for (int b = 0; b < 800; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 700) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > sustainPeak)
+                        sustainPeak = v;
+                }
+            }
+        }
+
+        // Overlapping MIDI 60 while 72 is held: glides smoothly without envelope retrigger
+        factory->midiMessage(alg, 0x90, 60, 100);
+        capture.clear();
+        std::vector<float> finalCapture;
+        float postLegatoPeak = 0.0f;
+        for (int b = 0; b < 1800; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float v = bus[busIdx(12, nf, f)];
+                if (fabsf(v) > postLegatoPeak)
+                    postLegatoPeak = fabsf(v);
+                if (b >= 20 && b < 100)
+                    capture.push_back(v);
+                if (b >= 1600)
+                    finalCapture.push_back(v);
+            }
+        }
+        const float legatoEarlyFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+        const float legatoEndFreq = measureDominantFreq(finalCapture, 0, finalCapture.size(), sr);
+        assert(legatoEarlyFreq < 490.0f && legatoEarlyFreq > 320.0f);
+        assert(fabsf(legatoEndFreq - 261.63f) / 261.63f < 0.004f);
+        assert(postLegatoPeak < sustainPeak * 1.15f);
+
+        // Pitch bend +2 st on held MIDI 60 -> reaches 293.66 Hz
+        factory->midiMessage(alg, 0xE0, 0x7F, 0x7F);
+        finalCapture.clear();
+        for (int b = 0; b < 1800; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 1600) {
+                for (size_t f = 0; f < nf; ++f)
+                    finalCapture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float bentFreq = measureDominantFreq(finalCapture, 0, finalCapture.size(), sr);
+        assert(fabsf(bentFreq - 293.66f) / 293.66f < 0.004f);
+    }
+}
+
 static void testSameBlockMidiNoteOnOff(const _NT_factory* factory,
                                        const _NT_algorithmMemoryPtrs& ptrs,
                                        const _NT_algorithmRequirements& req) {
@@ -1400,6 +1616,7 @@ int main() {
     }
 
     testHeldGateGlideAndHalyardPitchBend(factory, ptrs, req);
+    testVectorDetachedVsTiedGlide(factory, ptrs, req);
     testSameBlockMidiNoteOnOff(factory, ptrs, req);
     testMidiReleasePitchWithPitchCvTranspose(factory, ptrs, req);
     testAccentThresholdAcrossAllEngines(factory, ptrs, req);

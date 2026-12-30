@@ -98,6 +98,145 @@ static void testVectorPitchTrackingAndEnvelope() {
     assert(voice.envValue() < 1.0e-4f);
 }
 
+static void testVectorDetachedVsTiedGlide() {
+    VectorVoice voice;
+    const float sr = 48000.0f;
+    voice.reset(sr);
+
+    VectorParams p;
+    p.waveA = 3; // Sine
+    p.octA = 2;  // 8'
+    p.levelA = 100.0f;
+    p.levelB = 0.0f;
+    p.cutoffHz = 15000.0f;
+    p.resonance = 0.0f;
+    p.drive = 0.0f;
+    p.attackMs = 2.0f;
+    p.decayMs = 40.0f;
+    p.sustainPct = 50.0f;
+    p.releaseMs = 40.0f;
+    p.glideMs = 400.0f;
+    for (int i = 0; i < 8; ++i)
+        p.routes[i].src = 0;
+    voice.setParams(p);
+
+    // 1. Trigger MIDI 60 (261.63 Hz), let settle
+    NoteControl nc = {};
+    nc.midiPitch = 60.0f;
+    nc.gate = true;
+    nc.retrigger = true;
+    VectorVoiceOutput out;
+    for (int i = 0; i < 14400; ++i) { // 300 ms
+        voice.processSample(nc, out);
+        nc.retrigger = false;
+    }
+
+    // 2. Drop gate for 500 ms, then retrigger at MIDI 72 (523.25 Hz)
+    nc.gate = false;
+    for (int i = 0; i < 24000; ++i)
+        voice.processSample(nc, out);
+
+    nc.midiPitch = 72.0f;
+    nc.gate = true;
+    nc.retrigger = true;
+    float buf[4800];
+    for (int i = 0; i < 4800; ++i) { // 100 ms
+        voice.processSample(nc, out);
+        nc.retrigger = false;
+        buf[i] = out.dry;
+    }
+    // At 10..50 ms (samples 480..2400), detached note must already be on pitch (523.25 Hz)
+    const float detachedFreq = measureZeroCrossingFreq(buf, 480, 1920, sr);
+    assert(fabsf(detachedFreq - 523.25f) / 523.25f < 0.004f);
+
+    // Let envelope settle to 50% sustain
+    for (int i = 0; i < 14400; ++i)
+        voice.processSample(nc, out);
+    assert(fabsf(voice.envValue() - 0.5f) < 0.02f);
+
+    // 3. Held-gate pitch change to MIDI 84 (1046.50 Hz): must glide slowly without retrigger
+    nc.midiPitch = 84.0f;
+    float maxEnvDuringTie = 0.0f;
+    for (int i = 0; i < 4800; ++i) {
+        voice.processSample(nc, out);
+        buf[i] = out.dry;
+        if (voice.envValue() > maxEnvDuringTie)
+            maxEnvDuringTie = voice.envValue();
+    }
+    const float tiedEarlyFreq = measureZeroCrossingFreq(buf, 480, 1920, sr);
+    assert(tiedEarlyFreq > 560.0f && tiedEarlyFreq < 800.0f);
+    assert(maxEnvDuringTie < 0.55f);
+
+    // Converges to 1046.50 Hz after ~900 ms
+    for (int i = 0; i < 43200; ++i) {
+        voice.processSample(nc, out);
+        if (i >= 38400)
+            buf[i - 38400] = out.dry;
+    }
+    const float tiedFinalFreq = measureZeroCrossingFreq(buf, 0, 4800, sr);
+    assert(fabsf(tiedFinalFreq - 1046.50f) / 1046.50f < 0.004f);
+
+    // 4. Key CV follows the same 1 ms slew on detached notes (route Key CV -> VCA +100%)
+    p.sustainPct = 100.0f;
+    p.routes[0] = { 5, 3, 100 }; // Key CV -> VCA +100%
+    voice.reset(sr);
+    voice.setParams(p);
+
+    // Start at MIDI 24 (Key CV = -1.0 -> modAmp = 0.87 - 0.74 = 0.13)
+    nc = {};
+    nc.midiPitch = 24.0f;
+    nc.gate = true;
+    nc.retrigger = true;
+    for (int i = 0; i < 9600; ++i) {
+        voice.processSample(nc, out);
+        nc.retrigger = false;
+    }
+    // Drop gate, then retrigger at MIDI 72 (Key CV = +1.0 -> modAmp = 0.87 + 0.74 = 1.61)
+    nc.gate = false;
+    for (int i = 0; i < 14400; ++i)
+        voice.processSample(nc, out);
+
+    nc.midiPitch = 72.0f;
+    nc.gate = true;
+    nc.retrigger = true;
+    float detachedRmsSq = 0.0f;
+    for (int i = 0; i < 2400; ++i) { // 50 ms
+        voice.processSample(nc, out);
+        nc.retrigger = false;
+        if (i >= 480) // 10..50 ms
+            detachedRmsSq += out.dry * out.dry;
+    }
+    const float detachedRms = sqrtf(detachedRmsSq / 1920.0f);
+
+    // Compare against Glide = 0 detached note (Key CV should match closely by 10..50 ms)
+    p.glideMs = 0.0f;
+    voice.reset(sr);
+    voice.setParams(p);
+    nc.midiPitch = 24.0f;
+    nc.gate = true;
+    nc.retrigger = true;
+    for (int i = 0; i < 9600; ++i) {
+        voice.processSample(nc, out);
+        nc.retrigger = false;
+    }
+    nc.gate = false;
+    for (int i = 0; i < 14400; ++i)
+        voice.processSample(nc, out);
+    nc.midiPitch = 72.0f;
+    nc.gate = true;
+    nc.retrigger = true;
+    float refRmsSq = 0.0f;
+    for (int i = 0; i < 2400; ++i) {
+        voice.processSample(nc, out);
+        nc.retrigger = false;
+        if (i >= 480)
+            refRmsSq += out.dry * out.dry;
+    }
+    const float refRms = sqrtf(refRmsSq / 1920.0f);
+    assert(refRms > 0.3f);
+    assert(fabsf(detachedRms - refRms) / refRms < 0.02f);
+}
+
 static void testVectorAccentAndPostFilterDrive() {
     VectorVoice voice;
     voice.reset(48000.0f);
@@ -272,6 +411,7 @@ static void testStrataAccentBrightnessLevelAndBAudioFm() {
 
 int main() {
     testVectorPitchTrackingAndEnvelope();
+    testVectorDetachedVsTiedGlide();
     testVectorAccentAndPostFilterDrive();
     testStrataAccentBrightnessLevelAndBAudioFm();
     puts("vector_strata_test: all tests passed");

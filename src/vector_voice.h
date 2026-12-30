@@ -108,6 +108,7 @@ private:
 
     // Pitch & control voltage state
     float noteCents_;
+    float lastTargetNoteCents_;
     float keyCv_;
     float randTarget_;
     float randSmooth_;
