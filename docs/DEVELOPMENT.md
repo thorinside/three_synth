@@ -5,7 +5,7 @@
 - **ARM hardware toolchain:** `arm-none-eabi-g++`, `arm-none-eabi-nm`, `arm-none-eabi-readelf`, `arm-none-eabi-size` (Cortex-M7 hard-float target)
 - **Native compiler:** `clang++` (macOS) or `g++` (Linux) with AddressSanitizer + UndefinedBehaviorSanitizer
 - **Static analysis:** `cppcheck`
-- **Python 3:** for ELF inspection (`scripts/inspect_elf.py`), preset generation (`scripts/generate_presets.py`), and preset verification tests
+- **Python 3:** for ELF inspection (`scripts/inspect_elf.py`), preset generation (`scripts/generate_presets.py`), SD-card archive packaging (`scripts/package_release.py`), and Python verification tests
 - **Pinned API submodule:** `distingNT_API` pinned at commit `cd12d876dbe060859828053efab1cbc98c9df251` (API v13 / firmware 1.15+)
 
 ```bash
@@ -24,11 +24,26 @@ make hardware         # Build ARM Cortex-M7 relocatable object -> plugins/three_
 make inspect          # Verify ELF32 LE ARM REL, pluginEntry, import allowlist, zero GOT collisions
 make size             # Print ARM section sizes and largest symbols
 make test             # Build native desktop library for nt_emu -> plugins/three_synth.dylib (.so)
-make unit             # Compile & run all C++ ASan/UBSan tests + Python preset validation suite
+make unit             # Compile & run all C++ ASan/UBSan tests + Python preset/packaging suites
 make static-analysis  # Run cppcheck with --error-exitcode=1
 make presets          # Regenerate the 6 starter presets under presets/
+make package          # Build & verify SD-card zip archive -> build/three_synth.zip
 make clean            # Remove build/ and plugins/
 ```
+
+## Packaging & GitHub Actions Release
+
+`make package` builds `plugins/three_synth.o` and runs `scripts/package_release.py` to create and verify `build/three_synth.zip` with the Disting NT SD-card root layout:
+
+- `programs/plug-ins/three_synth.o`
+- `presets/Three/*.json` (all 6 starter presets flattened directly inside `presets/Three/` with no nested subfolders)
+
+The packager validates JSON syntax, rejects empty preset sets or exact/case-insensitive filename collisions, checks ZIP CRC integrity, and confirms byte-for-byte fidelity against the source `.o` and preset files.
+
+`.github/workflows/release.yml` (**Verify and release**) runs on `ubuntu-latest` for branch pushes, `v*` tag pushes, pull requests, and manual `workflow_dispatch` runs:
+
+- **`verify` job:** Checks out with recursive submodules, installs the ARM Linux toolchain and check tools (`gcc-arm-none-eabi`, `libnewlib-arm-none-eabi`, `libstdc++-arm-none-eabi-dev`, `cppcheck`, `unzip`), runs `make ci` and `make package`, verifies the archive and extracted ELF object, and uploads `build/three_synth.zip` as artifact `three-synth-package`.
+- **`release` job (`v*` tags only):** Downloads `three-synth-package`, validates semver tags (`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`), marks hyphenated tags as `--prerelease` (and stable tags as `--latest`), and publishes a GitHub Release attaching `build/three_synth.zip` with `.github/release-notes.md`.
 
 ## Generating Disting NT `.json` Presets
 
@@ -54,8 +69,9 @@ python3 scripts/generate_presets.py --preset "Bell Foundry" \
 Automated build/test verification and interactive emulator/hardware acceptance are tracked separately:
 
 1. **Automated (verified in CI / local build):**
-   - Native ASan/UBSan unit suites: `core_dsp_test`, `vector_strata_test`, `halyard_voice_test`, `plugin_integration_test` (32–96 kHz, block sizes 4/8/24/64, Add/Replace, Auto CV/MIDI, panic, 10,000 engine switches), and `preset_loader_test` (all 28 generated presets).
+   - Native ASan/UBSan unit suites: `core_dsp_test`, `vector_strata_test`, `halyard_voice_test`, `plugin_integration_test` (32–96 kHz, block sizes 4/8/24/64, Add/Replace, Auto CV/MIDI, panic, 10,000 engine switches), `preset_loader_test` (all 28 generated presets), and Python suites (`test_preset_generator.py`, `test_package.py`).
    - ARM Cortex-M7 relocatable `.o` build with `-fPIC -fno-rtti -fno-exceptions -Os`, ELF32 LE REL header check, exported `pluginEntry`, strict undefined-symbol allowlist (no heap, RTTI, exceptions, `snprintf`, or double-precision `__aeabi_d*` math), and zero `R_ARM_GOT_BREL` relocation collisions.
+   - SD-card archive packaging (`make package` -> `build/three_synth.zip`) verified for exact layout (`programs/plug-ins/three_synth.o` and flat `presets/Three/*.json`), CRC integrity, and extracted ELF inspection.
    - Desktop `.dylib`/`.so` build and `cppcheck` clean pass.
    - Memory footprint: per-instance `req.sram = 5,184 B`, `req.dram = 765,952 B` (~748 KiB), `req.dtc = 0`, `req.itc = 0`; ARM ELF `fast .text ≈ 30.3 KiB`, `.rodata ≈ 2.6 KiB`, `.data/.bss ≈ 3.4 KiB`.
 2. **Manual / Hardware Acceptance (separate owner check, not automated here):**

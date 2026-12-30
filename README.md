@@ -9,8 +9,8 @@ It has no internal step sequencer by design: drive it from an external Eurorack 
 ## Requirements & Installation
 
 - **Firmware:** Expert Sleepers disting NT firmware **1.15.0 or later** (uses plug-in API v13 for 64 logical buses and dynamic parameter pages).
-- **Plug-in installation:** Copy `three_synth.o` to `/programs/plug-ins/three_synth.o` on your disting NT MicroSD card, then rescan plug-ins or reboot the module.
-- **Starter presets (optional):** Six ready-to-load `.json` starter presets (two per engine) are included in `presets/`. Copy them to `/presets/` on the MicroSD card to load them directly from the disting NT preset menu.
+- **Release package (recommended):** Download `three_synth.zip` from GitHub Releases and extract it directly onto the root of your disting NT MicroSD card. This installs the plug-in at `/programs/plug-ins/three_synth.o` and all six starter presets directly under `/presets/Three/`. Reinsert the MicroSD card and rescan plug-ins or reboot the module.
+- **Manual installation:** Copy `three_synth.o` to `/programs/plug-ins/three_synth.o` and copy the six starter `.json` presets from `presets/` into `/presets/Three/` on the MicroSD card, then rescan plug-ins or reboot the module.
 
 ---
 
@@ -140,9 +140,9 @@ Defaults match the *Copper Current* voice patch:
    - Set `Engine = Vector`, assign `Pitch CV = Input 1`, `Gate CV = Input 2`, `Accent/Vel CV = Input 3`.
    - Overlap sequencer gates on slide steps to glide pitch smoothly without retriggering the envelope; drive accent gates `> 2.5 V` to kick `V: R3 (Accent → VCA)` and accent gain simultaneously.
 2. **Velocity-Driven FM Bells (Halyard):**
-   - Load `presets/halyard_bell_foundry.json`. `VCO 2 → Ring A` and `Env 1 → Ring B` turn the ring modulator into a decaying FM index VCA feeding `1 Lin FM`, while `Random → Pan` spreads every note across stereo L/R into the FDN reverb.
+   - Load `/presets/Three/halyard_bell_foundry.json`. `VCO 2 → Ring A` and `Env 1 → Ring B` turn the ring modulator into a decaying FM index VCA feeding `1 Lin FM`, while `Random → Pan` spreads every note across stereo L/R into the FDN reverb.
 3. **Glassy Audio-Rate FM Plucks (Strata):**
-   - Load `presets/strata_glass_orchard.json`. `B audio → Pitch` routes the ~2.67 ms delayed Osc B tap into pitch FM for crystalline chime harmonics over dotted-eighth echo.
+   - Load `/presets/Three/strata_glass_orchard.json`. `B audio → Pitch` routes the ~2.67 ms delayed Osc B tap into pitch FM for crystalline chime harmonics over dotted-eighth echo.
 
 ---
 
