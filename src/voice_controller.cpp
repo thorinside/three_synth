@@ -28,7 +28,7 @@ VoiceController::VoiceController()
       pendingMidiTrigger_(false),
       pendingMidiLegato_(false),
       midiGate_(false),
-      pendingTriggerNote_(-1),
+      lastMidiNote_(-1),
       midiPulseSamplesRemaining_(0),
       prevHasGateCv_(false),
       cvGateHigh_(false),
@@ -57,7 +57,7 @@ void VoiceController::reset(float sampleRate) {
     pendingMidiTrigger_ = false;
     pendingMidiLegato_ = false;
     midiGate_ = false;
-    pendingTriggerNote_ = -1;
+    lastMidiNote_ = -1;
     midiPulseSamplesRemaining_ = 0;
     prevHasGateCv_ = false;
     cvGateHigh_ = false;
@@ -105,7 +105,6 @@ void VoiceController::panic(bool hardSilence) {
     pendingMidiTrigger_ = false;
     pendingMidiLegato_ = false;
     midiGate_ = false;
-    pendingTriggerNote_ = -1;
     midiPulseSamplesRemaining_ = 0;
     if (cvGateHigh_) {
         cvGateLatchedOff_ = true;
@@ -201,6 +200,7 @@ void VoiceController::handleNoteOn(uint8_t note, uint8_t velocity) {
         ++notePressCount_[note];
 
     activeMidiNote_ = static_cast<int>(note);
+    lastMidiNote_ = static_cast<int>(note);
     midiVelocity_ = static_cast<float>(velocity) * (1.0f / 127.0f);
     midiAccentFlag_ = (velocity >= kMidiAccentVelocityThreshold);
     midiGate_ = true;
@@ -209,10 +209,7 @@ void VoiceController::handleNoteOn(uint8_t note, uint8_t velocity) {
     if (!wasGateHigh) {
         pendingMidiTrigger_ = true;
         pendingMidiLegato_ = false;
-        pendingTriggerNote_ = static_cast<int>(note);
     } else {
-        if (pendingMidiTrigger_)
-            pendingTriggerNote_ = static_cast<int>(note);
         pendingMidiLegato_ = true;
     }
 }
@@ -235,6 +232,7 @@ void VoiceController::releaseMidiNote(uint8_t note) {
     const int resumed = newestHeldNote();
     if (resumed >= 0) {
         activeMidiNote_ = resumed;
+        lastMidiNote_ = resumed;
         midiVelocity_ = static_cast<float>(noteVelocity_[resumed]) * (1.0f / 127.0f);
         midiAccentFlag_ = (noteVelocity_[resumed] >= kMidiAccentVelocityThreshold);
         midiGate_ = true;
@@ -274,6 +272,10 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
     bool retriggerOut = false;
     bool legatoOut = false;
 
+    const float midiBase = (activeMidiNote_ >= 0)
+        ? static_cast<float>(activeMidiNote_)
+        : ((lastMidiNote_ >= 0) ? static_cast<float>(lastMidiNote_) : zeroVoltMidiNote_);
+
     if (cv.hasGateCv) {
         const float v = cv.gateCvVolts;
         const bool nextHigh = cvGateHigh_ ? (v >= kGateFallVolts) : (v > kGateRiseVolts);
@@ -295,7 +297,6 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
         // Clear any MIDI trigger flags while CV Gate owns gating
         pendingMidiTrigger_ = false;
         pendingMidiLegato_ = false;
-        pendingTriggerNote_ = -1;
         midiPulseSamplesRemaining_ = 0;
 
         if (cv.hasPitchCv) {
@@ -303,10 +304,7 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
                 zeroVoltMidiNote_ + cv.pitchCvVolts * 12.0f + bendSemis,
                 -24.0f, 144.0f);
         } else {
-            const float base = (activeMidiNote_ >= 0)
-                ? static_cast<float>(activeMidiNote_)
-                : zeroVoltMidiNote_;
-            lastMidiPitch_ = clampf(base + bendSemis, -24.0f, 144.0f);
+            lastMidiPitch_ = clampf(midiBase + bendSemis, -24.0f, 144.0f);
         }
     } else {
         if (prevHasGateCv_) {
@@ -329,13 +327,6 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
             } else {
                 midiPulseSamplesRemaining_ = 0;
             }
-            if (activeMidiNote_ < 0 && pendingTriggerNote_ >= 0) {
-                const float transposeSemis = cv.hasPitchCv ? (cv.pitchCvVolts * 12.0f) : 0.0f;
-                lastMidiPitch_ = clampf(
-                    static_cast<float>(pendingTriggerNote_) + transposeSemis + bendSemis,
-                    -24.0f, 144.0f);
-            }
-            pendingTriggerNote_ = -1;
         } else if (midiPulseSamplesRemaining_ > 0) {
             gateOut = true;
             --midiPulseSamplesRemaining_;
@@ -353,16 +344,8 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
             }
         }
 
-        if (activeMidiNote_ >= 0) {
-            const float transposeSemis = cv.hasPitchCv ? (cv.pitchCvVolts * 12.0f) : 0.0f;
-            lastMidiPitch_ = clampf(
-                static_cast<float>(activeMidiNote_) + transposeSemis + bendSemis,
-                -24.0f, 144.0f);
-        } else if (cv.hasPitchCv) {
-            lastMidiPitch_ = clampf(
-                zeroVoltMidiNote_ + cv.pitchCvVolts * 12.0f + bendSemis,
-                -24.0f, 144.0f);
-        }
+        const float transposeSemis = cv.hasPitchCv ? (cv.pitchCvVolts * 12.0f) : 0.0f;
+        lastMidiPitch_ = clampf(midiBase + transposeSemis + bendSemis, -24.0f, 144.0f);
     }
     prevHasGateCv_ = cv.hasGateCv;
 

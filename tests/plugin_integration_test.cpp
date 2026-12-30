@@ -395,6 +395,125 @@ static void testSameBlockMidiNoteOnOff(const _NT_factory* factory,
     }
 }
 
+static void testMidiReleasePitchWithPitchCvTranspose(const _NT_factory* factory,
+                                                     const _NT_algorithmMemoryPtrs& ptrs,
+                                                     const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const float sr = 48000.0f;
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    for (int eng = 0; eng < kNumEngines; ++eng) {
+        // 1. Gate CV = None, Pitch CV assigned (0 V and +0.5 V): release tail keeps note + transpose
+        const float pitchVolts[] = { 0.0f, 0.5f };
+        const float expectedHz[] = { 523.25f, 739.99f }; // MIDI 72 and MIDI 78
+
+        for (int t = 0; t < 2; ++t) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureCleanSinePatch(factory, alg, vals, eng, 0);
+            vals[kParamPitchCv] = 1;
+            vals[kParamGateCv] = 0;
+            vals[kParamZeroVoltNote] = 48; // 130.81 Hz
+            factory->parameterChanged(alg, kParamZeroVoltNote);
+
+            // Set maximum release so release tail is strong and easy to measure
+            if (eng == kEngineVector) {
+                vals[kParamVRelease] = kLogParamMax;
+                factory->parameterChanged(alg, kParamVRelease);
+            } else if (eng == kEngineHalyard) {
+                vals[kParamHE2Release] = kLogParamMax;
+                factory->parameterChanged(alg, kParamHE2Release);
+            } else {
+                vals[kParamSRelease] = kLogParamMax;
+                factory->parameterChanged(alg, kParamSRelease);
+            }
+
+            // Hold MIDI note 72 for 200 ms
+            factory->midiMessage(alg, 0x90, 72, 110);
+            std::vector<float> heldCapture;
+            for (int b = 0; b < 400; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f)
+                    bus[busIdx(0, nf, f)] = pitchVolts[t];
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 200) {
+                    for (size_t f = 0; f < nf; ++f)
+                        heldCapture.push_back(bus[busIdx(12, nf, f)]);
+                }
+            }
+            const float heldFreq = measureDominantFreq(heldCapture, 0, heldCapture.size(), sr);
+            assert(fabsf(heldFreq - expectedHz[t]) / expectedHz[t] < 0.01f);
+
+            // Release MIDI note 72 and capture 100..250 ms into the release tail
+            factory->midiMessage(alg, 0x80, 72, 0);
+            std::vector<float> releaseCapture;
+            for (int b = 0; b < 500; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f)
+                    bus[busIdx(0, nf, f)] = pitchVolts[t];
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 200) {
+                    for (size_t f = 0; f < nf; ++f)
+                        releaseCapture.push_back(bus[busIdx(12, nf, f)]);
+                }
+            }
+            const float relFreq = measureDominantFreq(releaseCapture, 0, releaseCapture.size(), sr);
+            assert(fabsf(relFreq - expectedHz[t]) / expectedHz[t] < 0.01f);
+        }
+
+        // 2. CV Gate high, Pitch CV = None: 0V Note before MIDI, then latched MIDI note after Note Off
+        {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureCleanSinePatch(factory, alg, vals, eng, 0);
+            vals[kParamPitchCv] = 0;
+            vals[kParamGateCv] = 2;
+            vals[kParamZeroVoltNote] = 48; // 130.81 Hz
+            factory->parameterChanged(alg, kParamZeroVoltNote);
+
+            std::vector<float> capture;
+            for (int b = 0; b < 400; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f)
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 200) {
+                    for (size_t f = 0; f < nf; ++f)
+                        capture.push_back(bus[busIdx(12, nf, f)]);
+                }
+            }
+            const float initFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+            assert(fabsf(initFreq - 130.81f) / 130.81f < 0.015f);
+
+            // Play and release MIDI note 72 while CV Gate stays high -> stays latched at 523.25 Hz
+            factory->midiMessage(alg, 0x90, 72, 100);
+            for (int b = 0; b < 100; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f)
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            factory->midiMessage(alg, 0x80, 72, 0);
+            capture.clear();
+            for (int b = 0; b < 400; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f)
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 200) {
+                    for (size_t f = 0; f < nf; ++f)
+                        capture.push_back(bus[busIdx(12, nf, f)]);
+                }
+            }
+            const float latchedFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+            assert(fabsf(latchedFreq - 523.25f) / 523.25f < 0.01f);
+        }
+    }
+}
+
 int main() {
     assert(pluginEntry(kNT_selector_version, 0) == kNT_apiVersion13);
     assert(pluginEntry(kNT_selector_numFactories, 0) == 1);
@@ -659,6 +778,7 @@ int main() {
 
     testHeldGateGlideAndHalyardPitchBend(factory, ptrs, req);
     testSameBlockMidiNoteOnOff(factory, ptrs, req);
+    testMidiReleasePitchWithPitchCvTranspose(factory, ptrs, req);
 
     free(dram);
     free(sram);

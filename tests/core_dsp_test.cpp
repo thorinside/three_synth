@@ -231,6 +231,42 @@ static void testVoiceControllerAutoCvMidiAndPanic() {
     vc.midiMessage(0x80, 65, 0);
     vc.processSample(emptyCv, false, nc);
     assert(!nc.gate && !nc.retrigger);
+
+    // Pitch CV transpose + release tail & CV Gate with Pitch CV = None pitch latching
+    vc.reset(48000.0f);
+    vc.setZeroVoltMidiNote(48);
+    // Before any MIDI note: falls back to 0V Note (+ Pitch CV when assigned)
+    CvSample pitchOnly = { true, 1.0f, false, 0.0f, false, 0.0f, false, 0.0f };
+    vc.processSample(pitchOnly, true, nc);
+    assert(!nc.gate);
+    assert(fabsf(nc.midiPitch - 60.0f) < 0.001f); // 48 + 12
+
+    CvSample gateOnly = { false, 0.0f, true, 5.0f, false, 0.0f, false, 0.0f };
+    vc.processSample(gateOnly, true, nc);
+    assert(nc.gate);
+    assert(fabsf(nc.midiPitch - 48.0f) < 0.001f); // 0V Note before any MIDI note
+
+    // MIDI note 72 played then released while CV Gate stays high and Pitch CV is None -> latches 72
+    vc.midiMessage(0x90, 72, 100);
+    vc.processSample(gateOnly, true, nc);
+    assert(nc.gate && fabsf(nc.midiPitch - 72.0f) < 0.001f);
+    vc.midiMessage(0x80, 72, 0);
+    vc.processSample(gateOnly, true, nc);
+    assert(nc.gate && fabsf(nc.midiPitch - 72.0f) < 0.001f);
+
+    // Gate CV = None, Pitch CV assigned (0 V and +0.5 V): releasing last MIDI note keeps note + transpose
+    vc.reset(48000.0f);
+    vc.setZeroVoltMidiNote(48);
+    vc.midiMessage(0x90, 72, 100);
+    pitchOnly.pitchCvVolts = 0.0f;
+    vc.processSample(pitchOnly, true, nc);
+    assert(nc.gate && fabsf(nc.midiPitch - 72.0f) < 0.001f);
+    vc.midiMessage(0x80, 72, 0);
+    vc.processSample(pitchOnly, true, nc);
+    assert(!nc.gate && fabsf(nc.midiPitch - 72.0f) < 0.001f);
+    pitchOnly.pitchCvVolts = 0.5f; // +6 semitones transpose during release
+    vc.processSample(pitchOnly, true, nc);
+    assert(!nc.gate && fabsf(nc.midiPitch - 78.0f) < 0.001f);
 }
 
 static void testFxRackDelayAndReverbStability() {
