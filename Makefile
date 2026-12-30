@@ -119,9 +119,11 @@ static-analysis:
 		--error-exitcode=1 --suppress=missingIncludeSystem \
 		-Isrc -I./distingNT_API/include $(PLUGIN_SOURCES)
 
+ci: clean unit hardware inspect test static-analysis size
+
 clean:
 	rm -rf build plugins
 
 -include $(DEPS)
 
-.PHONY: all hardware test unit presets inspect size static-analysis clean
+.PHONY: all hardware test unit presets inspect size static-analysis ci clean
