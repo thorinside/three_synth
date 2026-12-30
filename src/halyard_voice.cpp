@@ -591,10 +591,14 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
     }
 
     // 6. Render VCO 1, VCO 2, and Sub (keeping exponential cents and linear Hz FM separate!)
+    const float maxHz = 0.49f * sampleRate_;
     const float o1Detune = static_cast<float>(params_.o1Oct - 2) * 1200.0f;
-    const float vco1BaseHz = kHalyardRefC4Hz * centsToRatio(pitchCents_ + o1Detune + p1Mod);
-    // Linear FM adds directly in Hz to VCO 1 frequency (through-zero clamped cleanly to >=0)
-    const float vco1Hz = clampf(vco1BaseHz + fm1Mod, 0.0f, 0.49f * sampleRate_);
+    const float vco1BaseHz = clampf(
+        kHalyardRefC4Hz * centsToRatio(pitchCents_ + o1Detune + p1Mod),
+        0.0f, maxHz);
+    // Linear FM adds directly in Hz (through-zero: negative frequencies run phase backwards
+    // to preserve average V/Oct pitch), with a safety limit at +-0.49 * sampleRate.
+    const float vco1Hz = clampf(vco1BaseHz + fm1Mod, -maxHz, maxHz);
     const float dt1 = vco1Hz / sampleRate_;
     const float duty1 = clampf(0.5f + 0.9f * (smoothPw1_ - 0.5f) + 0.5f * w1Mod, 0.05f, 0.95f);
     const WaveShape w1Shape = mapVcoWave(params_.o1Wave);
@@ -602,8 +606,13 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
     if (w1Shape == kWavePulse)
         vco1Out *= 0.8f; // matches halyard-synth.html pulse.gain = 0.8
     phaseVco1_ += dt1;
-    if (phaseVco1_ >= 1.0f)
+    if (phaseVco1_ >= 1.0f) {
         phaseVco1_ -= 1.0f;
+    } else if (phaseVco1_ < 0.0f) {
+        phaseVco1_ += 1.0f;
+        if (phaseVco1_ >= 1.0f)
+            phaseVco1_ = 0.0f;
+    }
 
     const float o2Detune = static_cast<float>(params_.o2Oct - 2) * 1200.0f
         + static_cast<float>(params_.o2Semi) * 100.0f

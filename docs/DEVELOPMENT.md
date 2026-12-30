@@ -57,7 +57,7 @@ Automated build/test verification and interactive emulator/hardware acceptance a
    - Native ASan/UBSan unit suites: `core_dsp_test`, `vector_strata_test`, `halyard_voice_test`, `plugin_integration_test` (32–96 kHz, block sizes 4/8/24/64, Add/Replace, Auto CV/MIDI, panic, 10,000 engine switches), and `preset_loader_test` (all 28 generated presets).
    - ARM Cortex-M7 relocatable `.o` build with `-fPIC -fno-rtti -fno-exceptions -Os`, ELF32 LE REL header check, exported `pluginEntry`, strict undefined-symbol allowlist (no heap, RTTI, exceptions, `snprintf`, or double-precision `__aeabi_d*` math), and zero `R_ARM_GOT_BREL` relocation collisions.
    - Desktop `.dylib`/`.so` build and `cppcheck` clean pass.
-   - Memory footprint: per-instance `req.sram = 5,176 B`, `req.dram = 765,952 B` (~748 KiB), `req.dtc = 0`, `req.itc = 0`; ARM ELF `fast .text ≈ 30.0 KiB`, `.rodata ≈ 2.6 KiB`, `.data/.bss ≈ 3.4 KiB`.
+   - Memory footprint: per-instance `req.sram = 5,176 B`, `req.dram = 765,952 B` (~748 KiB), `req.dtc = 0`, `req.itc = 0`; ARM ELF `fast .text ≈ 30.1 KiB`, `.rodata ≈ 2.6 KiB`, `.data/.bss ≈ 3.4 KiB`.
 2. **Manual / Hardware Acceptance (separate owner check, not automated here):**
    - Loading `plugins/three_synth.dylib` in `nt_emu` (VCV Rack) to inspect dynamic page switching and interactive patching.
    - Deploying `plugins/three_synth.o` and starter `.json` presets onto physical disting NT hardware (firmware ≥ 1.15), verifying `check_memory`, measuring live CPU per engine (`show_cpu`), testing external Eurorack CV/Gate/Accent/Vel-Mod + USB/DIN MIDI, and auditioning all three engines side-by-side against the browser synths.

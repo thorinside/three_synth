@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <vector>
 
 using namespace three;
 
@@ -668,6 +669,280 @@ static void testLateAccentWithinOnsetWindow() {
     }
 }
 
+static double hannDftMag(const std::vector<float>& x, size_t start, size_t len,
+                         double freqHz, double sr) {
+    const double twoPi = 6.28318530717958647692;
+    const double wStep = twoPi * freqHz / sr;
+    const double invN = 1.0 / static_cast<double>(len);
+    double re = 0.0;
+    double im = 0.0;
+    for (size_t i = 0; i < len; ++i) {
+        const double win = 0.5 * (1.0 - cos(twoPi * static_cast<double>(i) * invN));
+        const double s = static_cast<double>(x[start + i]) * win;
+        const double a = wStep * static_cast<double>(i);
+        re += s * cos(a);
+        im -= s * sin(a);
+    }
+    return sqrt(re * re + im * im) * (2.0 * invN);
+}
+
+static float findSpectralPeakHz(const std::vector<float>& x, size_t start, size_t len,
+                                float sr, float minHz, float maxHz, float* outMag = nullptr) {
+    const double srD = static_cast<double>(sr);
+    const double coarseStep = srD / (static_cast<double>(len) * 2.0);
+    double bestFreq = static_cast<double>(minHz);
+    double bestMag = -1.0;
+    for (double f = static_cast<double>(minHz); f <= static_cast<double>(maxHz); f += coarseStep) {
+        const double m = hannDftMag(x, start, len, f, srD);
+        if (m > bestMag) {
+            bestMag = m;
+            bestFreq = f;
+        }
+    }
+    // Fine local refinement around coarse peak
+    double refineLo = bestFreq - coarseStep;
+    double refineHi = bestFreq + coarseStep;
+    if (refineLo < static_cast<double>(minHz))
+        refineLo = static_cast<double>(minHz);
+    if (refineHi > static_cast<double>(maxHz))
+        refineHi = static_cast<double>(maxHz);
+    const double fineStep = (refineHi - refineLo) / 40.0;
+    if (fineStep > 0.0) {
+        for (double f = refineLo; f <= refineHi; f += fineStep) {
+            const double m = hannDftMag(x, start, len, f, srD);
+            if (m > bestMag) {
+                bestMag = m;
+                bestFreq = f;
+            }
+        }
+    }
+    if (outMag != nullptr)
+        *outMag = static_cast<float>(bestMag);
+    return static_cast<float>(bestFreq);
+}
+
+static float centsDiff(float measuredHz, float expectedHz) {
+    return 1200.0f * log2f(measuredHz / expectedHz);
+}
+
+static void testLinearFmThroughZeroPitchAndWaveforms() {
+    const float sr = 48000.0f;
+
+    // 1. Bell Foundry voice settings at C3, C4, and C5: VCO 1 stays within a few cents
+    //    of the played note from 20 ms to 1.5 s after note on.
+    {
+        HalyardParams bell;
+        bell.o1Wave = 3; // Sine
+        bell.o1Oct = 2;  // 8'
+        bell.o2Wave = 3; // Sine
+        bell.o2Oct = 3;  // 4'
+        bell.o2Semi = 7;
+        bell.o2Fine = 11.0f;
+        bell.mixVco1 = 0.8f;
+        bell.mixVco2 = 0.0f;
+        bell.mixSub = 0.0f;
+        bell.mixNoise = 0.0f;
+        bell.mixRing = 0.0f;
+        bell.drive = 0.0f;
+        bell.cutoffHz = 9500.0f;
+        bell.resonance = 0.0f;
+        bell.filterEnv = 0.0f;
+        bell.keyTrack = 0.0f;
+        bell.e1AttackSec = 0.003f;
+        bell.e1DecaySec = 1.1f;
+        bell.e1Sustain = 0.0f;
+        bell.e1ReleaseSec = 0.9f;
+        bell.e2AttackSec = 0.002f;
+        bell.e2DecaySec = 2.4f;
+        bell.e2Sustain = 0.0f;
+        bell.e2ReleaseSec = 1.8f;
+        bell.accentAmt = 0.45f;
+        bell.delayMix = 0.0f;
+        bell.reverbMix = 0.0f;
+        bell.trim = 1.2f;
+        bell.routes[0] = { 2, 5, 100 }; // vco2 -> ra
+        bell.routes[1] = { 9, 6, 100 }; // env1 -> rb
+        bell.routes[2] = { 5, 1, 72 };  // ring -> fm1
+
+        const float notes[3] = { 48.0f, 60.0f, 72.0f }; // C3, C4, C5
+        const float expectedHz[3] = { 130.81278f, 261.62556f, 523.25113f };
+        const float windowStartsSec[] = { 0.020f, 0.100f, 0.250f, 0.500f, 1.000f, 1.500f };
+        const size_t winLen = 4800; // 100 ms
+
+        for (int n = 0; n < 3; ++n) {
+            HalyardVoice voice;
+            voice.reset(sr);
+            voice.setParams(bell);
+
+            const size_t totalSamples = static_cast<size_t>(1.65f * sr);
+            std::vector<float> mono(totalSamples, 0.0f);
+            NoteControl nc = {};
+            nc.midiPitch = notes[n];
+            nc.gate = true;
+            nc.retrigger = true;
+            nc.accent = 0.8f;
+            nc.accentFlag = false;
+            for (size_t i = 0; i < totalSamples; ++i) {
+                HalyardVoiceOutput o;
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+                mono[i] = 0.5f * (o.dryL + o.dryR);
+            }
+
+            const float fc = expectedHz[n];
+            for (size_t w = 0; w < sizeof(windowStartsSec) / sizeof(windowStartsSec[0]); ++w) {
+                const size_t start = static_cast<size_t>(windowStartsSec[w] * sr);
+                float carrierMag = 0.0f;
+                // Search carrier band (excludes k=-1 sideband at ~2.016 * fc)
+                const float peakHz = findSpectralPeakHz(
+                    mono, start, winLen, sr, fc * 0.65f, fc * 1.75f, &carrierMag);
+                assert(carrierMag > 0.005f);
+                assert(fabsf(centsDiff(peakHz, fc)) < 5.0f);
+
+                // For C4 & C5, carrier is also the single strongest partial across full band
+                if (n >= 1) {
+                    const float globalPeakHz = findSpectralPeakHz(
+                        mono, start, winLen, sr, 40.0f, 4000.0f);
+                    assert(fabsf(centsDiff(globalPeakHz, fc)) < 5.0f);
+                }
+            }
+        }
+    }
+
+    // 2. Sweeping 1 Lin FM depth from 0% to 100% (and -100%) with a symmetric modulator
+    //    does not shift the average pitch of VCO 1.
+    {
+        const int8_t depths[] = { 0, 25, 50, 75, 100, -100 };
+        const float targetHz = 261.62556f; // C4
+        for (size_t d = 0; d < sizeof(depths) / sizeof(depths[0]); ++d) {
+            HalyardVoice voice;
+            HalyardParams p;
+            p.o1Wave = 3; // Sine carrier at C4 (261.63 Hz)
+            p.o1Oct = 2;
+            p.o2Wave = 3; // Symmetric sine modulator at 2093 Hz (o2Oct=4 + 12 st)
+            p.o2Oct = 4;
+            p.o2Semi = 12;
+            p.o2Fine = 0.0f;
+            p.mixVco1 = 1.0f;
+            p.mixVco2 = 0.0f;
+            p.drive = 0.0f;
+            p.cutoffHz = 18000.0f;
+            p.resonance = 0.0f;
+            p.filterEnv = 0.0f;
+            p.keyTrack = 0.0f;
+            p.e2AttackSec = 0.001f;
+            p.e2Sustain = 1.0f;
+            p.routes[0] = { 2, 1, depths[d] }; // vco2 -> fm1
+            voice.reset(sr);
+            voice.setParams(p);
+
+            const size_t settle = 2400;
+            const size_t capLen = 4800;
+            std::vector<float> cap(capLen, 0.0f);
+            NoteControl nc = {};
+            nc.midiPitch = 60.0f;
+            nc.gate = true;
+            nc.retrigger = true;
+            nc.accent = 1.0f;
+            nc.accentFlag = true;
+            for (size_t i = 0; i < settle + capLen; ++i) {
+                HalyardVoiceOutput o;
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+                if (i >= settle)
+                    cap[i - settle] = 0.5f * (o.dryL + o.dryR);
+            }
+            const float peakHz = findSpectralPeakHz(cap, 0, capLen, sr, 50.0f, 8000.0f);
+            assert(fabsf(centsDiff(peakHz, targetHz)) < 3.0f);
+        }
+    }
+
+    // 3. All four VCO 1 waveforms stay finite, bounded, and on-pitch under negative phase increments,
+    //    and the +-0.49 * sampleRate clamp keeps extreme stacked FM & extreme Pitch CV safe.
+    {
+        for (int w = 0; w < 4; ++w) {
+            HalyardVoice voice;
+            HalyardParams p;
+            p.o1Wave = w;
+            p.o1Oct = 2;
+            p.pw1 = 0.25f;
+            p.mixVco1 = 1.0f;
+            p.drive = 0.0f;
+            p.cutoffHz = 18000.0f;
+            p.resonance = 0.0f;
+            p.filterEnv = 0.0f;
+            p.keyTrack = 0.0f;
+            p.e2AttackSec = 0.001f;
+            p.e2Sustain = 1.0f;
+            // Gate (12) -> fm1 (1) at -100% => vco1Hz = 261.6256 - 2093.0 = -1831.3744 Hz
+            p.routes[0] = { 12, 1, -100 };
+            voice.reset(sr);
+            voice.setParams(p);
+
+            const size_t settle = 1200;
+            const size_t capLen = 4800;
+            std::vector<float> cap(capLen, 0.0f);
+            NoteControl nc = {};
+            nc.midiPitch = 60.0f;
+            nc.gate = true;
+            nc.retrigger = true;
+            nc.accent = 1.0f;
+            nc.accentFlag = true;
+            float maxAbs = 0.0f;
+            for (size_t i = 0; i < settle + capLen; ++i) {
+                HalyardVoiceOutput o;
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+                assert(isfinite(o.dryL) && isfinite(o.dryR));
+                const float m = fabsf(o.dryL) > fabsf(o.dryR) ? fabsf(o.dryL) : fabsf(o.dryR);
+                if (m > maxAbs)
+                    maxAbs = m;
+                if (i >= settle)
+                    cap[i - settle] = 0.5f * (o.dryL + o.dryR);
+            }
+            assert(maxAbs > 0.1f && maxAbs < 2.0f);
+            const float peakHz = findSpectralPeakHz(cap, 0, capLen, sr, 200.0f, 4000.0f);
+            assert(fabsf(centsDiff(peakHz, 1831.3744f)) < 5.0f);
+        }
+
+        // Safety clamp stress test: 8 routes stacked into fm1 exceeding +-0.49 * sr, plus extreme Pitch CV
+        const float rates[] = { 32000.0f, 48000.0f, 96000.0f };
+        for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+            for (int sign = -1; sign <= 1; sign += 2) {
+                for (int w = 0; w < 4; ++w) {
+                    HalyardVoice voice;
+                    HalyardParams p;
+                    p.o1Wave = w;
+                    p.o1Oct = 4; // 2'
+                    p.pw1 = 0.10f;
+                    p.mixVco1 = 1.0f;
+                    p.cutoffHz = 18000.0f;
+                    p.e2AttackSec = 0.001f;
+                    p.e2Sustain = 1.0f;
+                    for (int s = 0; s < 8; ++s)
+                        p.routes[s] = { 12, 1, static_cast<int8_t>(sign * 100) };
+                    voice.reset(rates[r]);
+                    voice.setParams(p);
+
+                    NoteControl nc = {};
+                    nc.midiPitch = (sign > 0) ? 144.0f : 24.0f;
+                    nc.gate = true;
+                    nc.retrigger = true;
+                    nc.accent = 1.0f;
+                    nc.accentFlag = true;
+                    for (int i = 0; i < 1000; ++i) {
+                        HalyardVoiceOutput o;
+                        voice.processSample(nc, o);
+                        nc.retrigger = false;
+                        assert(isfinite(o.dryL) && isfinite(o.dryR));
+                        assert(fabsf(o.dryL) < 5.0f && fabsf(o.dryR) < 5.0f);
+                    }
+                }
+            }
+        }
+    }
+}
+
 int main() {
     testRingNormalizationAndBellFoundry();
     testFourFilterModesAndMaxQStability();
@@ -677,6 +952,7 @@ int main() {
     testDetachedLateAndSettlingPitchCv();
     testSyncOnActivateSustainAndDecay();
     testLateAccentWithinOnsetWindow();
+    testLinearFmThroughZeroPitchAndWaveforms();
     puts("halyard_voice_test: all tests passed");
     return 0;
 }

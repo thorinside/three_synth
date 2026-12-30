@@ -2891,6 +2891,127 @@ static void testLateAndSettlingAccentCvAllEngines(const _NT_factory* factory,
     testSetSampleRate(48000u);
 }
 
+static void testBellFoundryLinearFmPitch(const _NT_factory* factory,
+                                         const _NT_algorithmMemoryPtrs& ptrs,
+                                         const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const float sr = 48000.0f;
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    auto hannDftMag = [&](const std::vector<float>& x, size_t start, size_t len, double freqHz) {
+        const double twoPi = 6.28318530717958647692;
+        const double wStep = twoPi * freqHz / static_cast<double>(sr);
+        const double invN = 1.0 / static_cast<double>(len);
+        double re = 0.0, im = 0.0;
+        for (size_t i = 0; i < len; ++i) {
+            const double win = 0.5 * (1.0 - cos(twoPi * static_cast<double>(i) * invN));
+            const double s = static_cast<double>(x[start + i]) * win;
+            const double a = wStep * static_cast<double>(i);
+            re += s * cos(a);
+            im -= s * sin(a);
+        }
+        return sqrt(re * re + im * im) * (2.0 * invN);
+    };
+
+    auto findPeakHz = [&](const std::vector<float>& x, size_t start, size_t len,
+                          float minHz, float maxHz) -> float {
+        const double step = static_cast<double>(sr) / (static_cast<double>(len) * 2.0);
+        double bestF = static_cast<double>(minHz);
+        double bestM = -1.0;
+        for (double f = static_cast<double>(minHz); f <= static_cast<double>(maxHz); f += step) {
+            const double m = hannDftMag(x, start, len, f);
+            if (m > bestM) {
+                bestM = m;
+                bestF = f;
+            }
+        }
+        double lo = bestF - step;
+        double hi = bestF + step;
+        if (lo < static_cast<double>(minHz))
+            lo = static_cast<double>(minHz);
+        if (hi > static_cast<double>(maxHz))
+            hi = static_cast<double>(maxHz);
+        const double fine = (hi - lo) / 40.0;
+        if (fine > 0.0) {
+            for (double f = lo; f <= hi; f += fine) {
+                const double m = hannDftMag(x, start, len, f);
+                if (m > bestM) {
+                    bestM = m;
+                    bestF = f;
+                }
+            }
+        }
+        return static_cast<float>(bestF);
+    };
+
+    // Bell Foundry voice settings (with Delay/Reverb muted to inspect VCO 1 directly)
+    const uint8_t midiNotes[3] = { 48, 60, 72 }; // C3, C4, C5
+    const float expectedHz[3] = { 130.81278f, 261.62556f, 523.25113f };
+    const float windowsSec[] = { 0.020f, 0.100f, 0.250f, 0.500f, 1.000f, 1.500f };
+    const size_t winLen = 4800; // 100 ms
+
+    for (int n = 0; n < 3; ++n) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        auto setP = [&](int p, int16_t v) {
+            vals[static_cast<size_t>(p)] = v;
+            factory->parameterChanged(alg, p);
+        };
+        setP(kParamEngine, kEngineHalyard);
+        setP(kParamOutputLMode, 1);
+        setP(kParamOutputRMode, 1);
+        setP(kParamHO1Wave, 3); // Sine
+        setP(kParamHO1Oct, 2);  // 8'
+        setP(kParamHO2Wave, 3); // Sine
+        setP(kParamHO2Oct, 3);  // 4'
+        setP(kParamHO2Semi, 7);
+        setP(kParamHO2Fine, 11);
+        setP(kParamHM1, 80);
+        setP(kParamHM2, 0);
+        setP(kParamHMs, 0);
+        setP(kParamHMn, 0);
+        setP(kParamHMr, 0);
+        setP(kParamHDrive, 0);
+        setP(kParamHCutoff, 906);   // ~9500 Hz
+        setP(kParamHReso, 0);
+        setP(kParamHFltEnv, 0);
+        setP(kParamHKeyTrack, 0);
+        setP(kParamHE1Attack, 129); // ~3 ms
+        setP(kParamHE1Decay, 703);  // ~1.1 s
+        setP(kParamHE1Sustain, 0);
+        setP(kParamHE2Attack, 81);  // ~2 ms
+        setP(kParamHE2Decay, 820);  // ~2.4 s
+        setP(kParamHE2Sustain, 0);
+        setP(kParamHAccent, 45);
+        setP(kParamHDelayMix, 0);
+        setP(kParamHRevMix, 0);
+        setP(kParamHTrim, 120);
+        setP(kParamHR1Src, 2); setP(kParamHR1Dst, 5); setP(kParamHR1Amt, 100); // vco2 -> ra
+        setP(kParamHR2Src, 9); setP(kParamHR2Dst, 6); setP(kParamHR2Amt, 100); // env1 -> rb
+        setP(kParamHR3Src, 5); setP(kParamHR3Dst, 1); setP(kParamHR3Amt, 72);  // ring -> fm1
+
+        factory->midiMessage(alg, 0x90, midiNotes[n], 90); // unaccented (~0.71 vel)
+        const size_t totalBlocks = 3300; // 1.65 s
+        std::vector<float> capture;
+        capture.reserve(totalBlocks * nf);
+        for (size_t b = 0; b < totalBlocks; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f)
+                capture.push_back(bus[busIdx(12, nf, f)]);
+        }
+
+        const float fc = expectedHz[n];
+        for (size_t w = 0; w < sizeof(windowsSec) / sizeof(windowsSec[0]); ++w) {
+            const size_t start = static_cast<size_t>(windowsSec[w] * sr);
+            const float peakHz = findPeakHz(capture, start, winLen, fc * 0.65f, fc * 1.75f);
+            assert(fabsf(freqErrorCents(peakHz, fc)) < 5.0f);
+        }
+    }
+}
+
 int main() {
     assert(pluginEntry(kNT_selector_version, 0) == kNT_apiVersion13);
     assert(pluginEntry(kNT_selector_numFactories, 0) == 1);
@@ -3178,6 +3299,7 @@ int main() {
     testSustainPedalReleaseTailsAndLatch(factory, ptrs, req);
     testDetachedCvLateSettlingAndNoisyPitch(factory, ptrs, req);
     testLateAndSettlingAccentCvAllEngines(factory, ptrs, req);
+    testBellFoundryLinearFmPitch(factory, ptrs, req);
 
     free(dram);
     free(sram);

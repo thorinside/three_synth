@@ -57,6 +57,76 @@ static void testMathAndOscillators() {
         assert(peak > 0.8f && peak <= 1.5f);
     }
 
+    // Negative phase increments (through-zero FM): polyBlep symmetry, boundedness, and alias suppression
+    {
+        for (int i = 0; i < 1000; ++i) {
+            const float p = static_cast<float>(i) / 1000.0f;
+            const float bPos = polyBlep(p, 0.08f);
+            const float bNeg = polyBlep(p, -0.08f);
+            assert(fabsf(bPos - bNeg) < 1.0e-6f);
+        }
+
+        const float negDts[] = { -440.0f / 48000.0f, -3700.0f / 48000.0f, -0.49f, -1.0e-10f };
+        for (size_t d = 0; d < sizeof(negDts) / sizeof(negDts[0]); ++d) {
+            for (int w = 0; w < 4; ++w) {
+                float phase = 0.123f;
+                for (int i = 0; i < 2000; ++i) {
+                    const float y = renderWave(static_cast<WaveShape>(w), phase, negDts[d], 0.25f);
+                    assert(isfinite(y) && fabsf(y) <= 3.1f);
+                    phase += negDts[d];
+                    if (phase >= 1.0f) {
+                        phase -= 1.0f;
+                    } else if (phase < 0.0f) {
+                        phase += 1.0f;
+                        if (phase >= 1.0f)
+                            phase = 0.0f;
+                    }
+                    assert(phase >= 0.0f && phase < 1.0f);
+                }
+            }
+        }
+
+        // Exact-bin DFT check at f = 3700 Hz, fs = 48000 Hz, N = 480:
+        // Fundamental is bin 37 (3700 Hz); harmonic 13 (48100 Hz) aliases directly onto bin 1 (100 Hz).
+        const int N = 480;
+        const float fDt = 3700.0f / 48000.0f;
+        auto measureBinMag = [&](WaveShape shape, float stepDt, int bin) -> float {
+            double re = 0.0, im = 0.0;
+            float phase = 0.0f;
+            for (int n = 0; n < N; ++n) {
+                const float y = renderWave(shape, phase, stepDt, 0.30f);
+                const double ang = 2.0 * 3.14159265358979323846 * static_cast<double>(bin * n)
+                    / static_cast<double>(N);
+                re += static_cast<double>(y) * cos(ang);
+                im -= static_cast<double>(y) * sin(ang);
+                phase += stepDt;
+                if (phase >= 1.0f) {
+                    phase -= 1.0f;
+                } else if (phase < 0.0f) {
+                    phase += 1.0f;
+                    if (phase >= 1.0f)
+                        phase = 0.0f;
+                }
+            }
+            return static_cast<float>(sqrt(re * re + im * im));
+        };
+
+        const WaveShape blepShapes[2] = { kWaveSaw, kWavePulse };
+        for (int s = 0; s < 2; ++s) {
+            const float fundPos = measureBinMag(blepShapes[s], fDt, 37);
+            const float aliasPos = measureBinMag(blepShapes[s], fDt, 1);
+            const float fundNeg = measureBinMag(blepShapes[s], -fDt, 37);
+            const float aliasNeg = measureBinMag(blepShapes[s], -fDt, 1);
+            assert(fundPos > 100.0f && fundNeg > 100.0f);
+            assert(fabsf(fundNeg - fundPos) / fundPos < 0.005f);
+            // Without PolyBLEP, bin 1 alias ratio is ~0.077 (saw) / ~0.05-0.09 (pulse);
+            // with signed PolyBLEP, both directions match and suppress alias below 0.003.
+            assert(aliasPos / fundPos < 0.003f);
+            assert(aliasNeg / fundNeg < 0.003f);
+            assert(fabsf(aliasNeg - aliasPos) / fundPos < 0.001f);
+        }
+    }
+
     // TPT SVF and BiquadFilter remain finite at extreme cutoff/Q across sample rates
     const float rates[] = { 32000.0f, 44100.0f, 48000.0f, 88200.0f, 96000.0f };
     for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {

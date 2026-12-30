@@ -54,16 +54,19 @@ static inline float fastCos01(float phase) {
     return fastSine01(phase + 0.25f);
 }
 
-// Classic 2nd-order PolyBLEP residual for phase t in [0, 1) and phase increment dt > 0.
+// Classic 2nd-order PolyBLEP residual for phase t in [0, 1) and signed phase increment dt.
+// Because the PolyBLEP kernel is time-symmetric, negative increments (through-zero linear FM)
+// use |dt| directly.
 static inline float polyBlep(float t, float dt) {
-    if (dt <= 0.0f)
+    const float adt = fabsf(dt);
+    if (adt <= 0.0f)
         return 0.0f;
-    if (t < dt) {
-        const float u = t / dt;
+    if (t < adt) {
+        const float u = t / adt;
         return u + u - u * u - 1.0f;
     }
-    if (t > 1.0f - dt) {
-        const float u = (t - 1.0f) / dt;
+    if (t > 1.0f - adt) {
+        const float u = (t - 1.0f) / adt;
         return u * u + u + u + 1.0f;
     }
     return 0.0f;
