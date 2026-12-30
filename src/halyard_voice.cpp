@@ -103,6 +103,14 @@ void HalyardEnv::noteOn(float peakVal, float attSec, float decSec, float susNorm
     stage = kAttack;
 }
 
+void HalyardEnv::syncHeld(float peakVal, float decSec, float susNorm, float floorVal, float sr) {
+    peak = clampf(peakVal, 0.0f, 1.0f);
+    sustainTarget = clampf(susNorm, 0.0f, 1.0f) * peak;
+    value = clampf(sustainTarget, floorVal, 1.0f);
+    decayCoeff = tauToCoeff(clampf(decSec, 0.01f, 8.0f) / 3.0f, sr);
+    stage = kDecay;
+}
+
 void HalyardEnv::noteOff(float relSec, float sr) {
     if (stage == kIdle || stage == kRelease || stage == kFastRelease)
         return;
@@ -288,12 +296,12 @@ void HalyardVoice::syncOnActivate(const NoteControl& nc) {
     prevGate_ = nc.gate;
     filterUpdateCounter_ = 0;
     if (nc.gate) {
-        env1_.stage = HalyardEnv::kDecay;
-        env1_.value = clampf(params_.e1Sustain, 0.0f, 1.0f);
-        env1_.sustainTarget = env1_.value;
-        env2_.stage = HalyardEnv::kDecay;
-        env2_.value = clampf(params_.e2Sustain, 0.2f, 1.0f);
-        env2_.sustainTarget = env2_.value;
+        const float accHit = nc.accentFlag ? 1.0f : 0.0f;
+        const float accAmt = clampf(params_.accentAmt, 0.0f, 1.0f);
+        const float e1Peak = 1.0f - 0.40f * accAmt * (1.0f - accHit);
+        const float e2Peak = 1.0f - 0.45f * accAmt * (1.0f - accHit);
+        env1_.syncHeld(e1Peak, params_.e1DecaySec, params_.e1Sustain, 0.0f, sampleRate_);
+        env2_.syncHeld(e2Peak, params_.e2DecaySec, params_.e2Sustain, 0.2f, sampleRate_);
     } else {
         env1_.reset();
         env2_.reset();

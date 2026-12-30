@@ -102,6 +102,7 @@ struct HalyardEnv {
 
     void reset();
     void noteOn(float peakVal, float attSec, float decSec, float susNorm, float sr);
+    void syncHeld(float peakVal, float decSec, float susNorm, float floorVal, float sr);
     void noteOff(float relSec, float sr);
     void fastRelease(float sr);
     float process();

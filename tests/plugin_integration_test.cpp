@@ -1376,6 +1376,177 @@ static void testEngineSwitchDelayTailScaling(const _NT_factory* factory,
     }
 }
 
+static void testHeldNoteEngineSwitchSustainAndDecay(const _NT_factory* factory,
+                                                    const _NT_algorithmMemoryPtrs& ptrs,
+                                                    const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    // 1. Switch into EVERY engine with Sustain 0% and FX mixes 0% while MIDI 48 is held:
+    //    must decay cleanly to silence (no drone).
+    for (int targetEng = 0; targetEng < kNumEngines; ++targetEng) {
+        const int startEng = (targetEng + 1) % kNumEngines;
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        auto setP = [&](int p, int16_t v) {
+            vals[static_cast<size_t>(p)] = v;
+            factory->parameterChanged(alg, p);
+        };
+        setP(kParamEngine, static_cast<int16_t>(startEng));
+        setP(kParamOutputLMode, 1);
+        setP(kParamOutputRMode, 1);
+        setP(kParamVSustain, 0);
+        setP(kParamVEchoMix, 0);
+        setP(kParamHE1Sustain, 0);
+        setP(kParamHE2Sustain, 0);
+        setP(kParamHDelayMix, 0);
+        setP(kParamHRevMix, 0);
+        setP(kParamSSustain, 0);
+        setP(kParamSEchoMix, 0);
+        for (int s = 0; s < 8; ++s) {
+            setP(kParamVR1Src + s * 3, 0);
+            setP(kParamHR1Src + s * 3, 0);
+            setP(kParamSR1Src + s * 3, 0);
+        }
+
+        // Hold MIDI 48 for 2 s in outgoing engine, then switch to targetEng while still held
+        factory->midiMessage(alg, 0x90, 48, 110);
+        for (int b = 0; b < 4000; ++b) { // 2 s
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+
+        setP(kParamEngine, static_cast<int16_t>(targetEng));
+
+        // Render 6 s (12000 blocks) and measure peak over final 100 ms
+        float latePeak = 0.0f;
+        for (int b = 0; b < 12000; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 11800) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = fabsf(bus[busIdx(12, nf, f)]);
+                    const float r = fabsf(bus[busIdx(13, nf, f)]);
+                    const float m = l > r ? l : r;
+                    if (m > latePeak)
+                        latePeak = m;
+                }
+            }
+        }
+        assert(latePeak < 1.0e-3f);
+    }
+
+    // 2. Switching to Halyard at E2 Sustain 0% decays at the E2 Decay rate (fast vs slow)
+    {
+        auto renderHalyardSwitchDecay = [&](int16_t e2DecayRaw, float& outMidPeak,
+                                            float& outLatePeak) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            auto setP = [&](int p, int16_t v) {
+                vals[static_cast<size_t>(p)] = v;
+                factory->parameterChanged(alg, p);
+            };
+            setP(kParamEngine, kEngineVector);
+            setP(kParamOutputLMode, 1);
+            setP(kParamOutputRMode, 1);
+            setP(kParamVEchoMix, 0);
+            setP(kParamHDelayMix, 0);
+            setP(kParamHRevMix, 0);
+            setP(kParamHE1Sustain, 0);
+            setP(kParamHE2Sustain, 0);
+            setP(kParamHE2Decay, e2DecayRaw);
+            for (int s = 0; s < 8; ++s)
+                setP(kParamVR1Src + s * 3, 0);
+
+            factory->midiMessage(alg, 0x90, 48, 110);
+            for (int b = 0; b < 400; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            setP(kParamEngine, kEngineHalyard);
+
+            outMidPeak = 0.0f;
+            outLatePeak = 0.0f;
+            for (int b = 0; b < 20000; ++b) { // 10 s
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (b >= 300 && b < 400 && v > outMidPeak) // 150..200 ms after switch
+                        outMidPeak = v;
+                    if (b >= 19800 && v > outLatePeak) // 9.9..10.0 s after switch
+                        outLatePeak = v;
+                }
+            }
+        };
+
+        float fastMid = 0.0f, fastLate = 0.0f;
+        float slowMid = 0.0f, slowLate = 0.0f;
+        renderHalyardSwitchDecay(240, fastMid, fastLate); // ~50 ms
+        renderHalyardSwitchDecay(820, slowMid, slowLate); // ~2.4 s (Bell Foundry scale)
+        assert(fastMid < 0.02f);
+        assert(slowMid > 0.15f);
+        assert(fastLate < 1.0e-3f);
+        assert(slowLate < 1.0e-3f);
+    }
+
+    // 3. With H: E2 Sustain above 20% (65%), switching to Halyard continues at the set sustain level
+    {
+        auto measureSteadyRms = [&](bool viaSwitch) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            auto setP = [&](int p, int16_t v) {
+                vals[static_cast<size_t>(p)] = v;
+                factory->parameterChanged(alg, p);
+            };
+            setP(kParamEngine, static_cast<int16_t>(viaSwitch ? kEngineVector : kEngineHalyard));
+            setP(kParamOutputLMode, 1);
+            setP(kParamOutputRMode, 1);
+            setP(kParamVEchoMix, 0);
+            setP(kParamHDelayMix, 0);
+            setP(kParamHRevMix, 0);
+            setP(kParamHE1Decay, 200);
+            setP(kParamHE1Sustain, 40);
+            setP(kParamHE2Decay, 200);
+            setP(kParamHE2Sustain, 65);
+            for (int s = 0; s < 8; ++s)
+                setP(kParamVR1Src + s * 3, 0);
+
+            factory->midiMessage(alg, 0x90, 48, 110);
+            for (int b = 0; b < 600; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            if (viaSwitch) {
+                setP(kParamEngine, kEngineHalyard);
+            }
+            double sumSq = 0.0;
+            size_t count = 0;
+            for (int b = 0; b < 2000; ++b) { // 1 s
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 1600) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const double s = static_cast<double>(bus[busIdx(12, nf, f)]);
+                        sumSq += s * s;
+                        ++count;
+                    }
+                }
+            }
+            return sqrtf(static_cast<float>(sumSq / static_cast<double>(count)));
+        };
+
+        const float directRms = measureSteadyRms(false);
+        const float switchedRms = measureSteadyRms(true);
+        assert(directRms > 0.25f);
+        assert(fabsf(switchedRms - directRms) / directRms < 0.02f);
+    }
+}
+
 static void testSustainPedalReleaseTailsAndLatch(const _NT_factory* factory,
                                                  const _NT_algorithmMemoryPtrs& ptrs,
                                                  const _NT_algorithmRequirements& req) {
@@ -1908,6 +2079,7 @@ int main() {
     testAccentThresholdAcrossAllEngines(factory, ptrs, req);
     testEngineSwitchClickSafety(factory, ptrs, req);
     testEngineSwitchDelayTailScaling(factory, ptrs, req);
+    testHeldNoteEngineSwitchSustainAndDecay(factory, ptrs, req);
     testSustainPedalReleaseTailsAndLatch(factory, ptrs, req);
 
     free(dram);

@@ -300,12 +300,96 @@ static void testHeldGateGlideAndPitchBend() {
     assert(fabsf(voice.pitchCents() - 900.0f) < 0.5f);
 }
 
+static void testSyncOnActivateSustainAndDecay() {
+    HalyardVoice voice;
+    const float sr = 48000.0f;
+
+    NoteControl nc = {};
+    nc.midiPitch = 48.0f;
+    nc.gate = true;
+    nc.accent = 1.0f;
+    nc.accentFlag = true;
+
+    // 1. E2 Sustain = 0% with fast decay (50 ms) vs slow decay (2.0 s)
+    HalyardParams fast;
+    fast.e1Sustain = 0.0f;
+    fast.e1DecaySec = 0.05f;
+    fast.e2Sustain = 0.0f;
+    fast.e2DecaySec = 0.05f;
+    voice.reset(sr);
+    voice.setParams(fast);
+    voice.syncOnActivate(nc);
+    assert(fabsf(voice.env2Value() - 0.2f) < 1.0e-5f);
+    for (int i = 0; i < 4800; ++i) { // 100 ms (~6 tau)
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+    }
+    assert(voice.env2Value() < 0.002f);
+
+    HalyardParams slow = fast;
+    slow.e2DecaySec = 2.0f; // tau = 667 ms
+    voice.reset(sr);
+    voice.setParams(slow);
+    voice.syncOnActivate(nc);
+    for (int i = 0; i < 4800; ++i) { // 100 ms -> ~0.2 * exp(-0.15) ~= 0.172
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+    }
+    assert(voice.env2Value() > 0.15f && voice.env2Value() < 0.19f);
+    for (int i = 0; i < 480000; ++i) { // 10 s (~15 tau)
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+    }
+    assert(voice.env2Value() < 1.0e-4f);
+
+    // 2. E2 Sustain = 10% (below 20% floor) decays from 0.2 down to 0.10
+    HalyardParams lowSus = fast;
+    lowSus.e2Sustain = 0.10f;
+    voice.reset(sr);
+    voice.setParams(lowSus);
+    voice.syncOnActivate(nc);
+    for (int i = 0; i < 9600; ++i) { // 200 ms
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+    }
+    assert(fabsf(voice.env2Value() - 0.10f) < 0.002f);
+
+    // 3. E2 Sustain = 65% (> 20%) and E1 Sustain = 40% continue at set sustain levels
+    HalyardParams highSus = fast;
+    highSus.e1Sustain = 0.40f;
+    highSus.e2Sustain = 0.65f;
+    highSus.accentAmt = 0.50f;
+    voice.reset(sr);
+    voice.setParams(highSus);
+    voice.syncOnActivate(nc); // accented -> peak = 1.0
+    for (int i = 0; i < 24000; ++i) {
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+    }
+    assert(fabsf(voice.env1Value() - 0.40f) < 1.0e-4f);
+    assert(fabsf(voice.env2Value() - 0.65f) < 1.0e-4f);
+
+    // Unaccented held note matches Halyard's normal accent-scaled sustain level
+    nc.accent = 0.4f;
+    nc.accentFlag = false;
+    voice.reset(sr);
+    voice.setParams(highSus);
+    voice.syncOnActivate(nc);
+    for (int i = 0; i < 24000; ++i) {
+        HalyardVoiceOutput o;
+        voice.processSample(nc, o);
+    }
+    assert(fabsf(voice.env1Value() - (0.40f * 0.80f)) < 1.0e-4f);
+    assert(fabsf(voice.env2Value() - (0.65f * 0.775f)) < 1.0e-4f);
+}
+
 int main() {
     testRingNormalizationAndBellFoundry();
     testFourFilterModesAndMaxQStability();
     testEnvelopesPinContinuityAndAccentScaling();
     testSquaredTaperAndDelayMod();
     testHeldGateGlideAndPitchBend();
+    testSyncOnActivateSustainAndDecay();
     puts("halyard_voice_test: all tests passed");
     return 0;
 }
