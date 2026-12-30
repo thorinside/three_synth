@@ -57,6 +57,8 @@ private:
     void handleNoteOn(uint8_t note, uint8_t velocity);
     void handleNoteOff(uint8_t note);
     void releaseMidiNote(uint8_t note);
+    void releaseSustainedNotes();
+    void resumeAfterActiveRelease();
     int newestHeldNote() const;
 
     float sampleRate_;

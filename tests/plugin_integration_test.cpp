@@ -874,6 +874,256 @@ static void testEngineSwitchClickSafety(const _NT_factory* factory,
     }
 }
 
+static void testSustainPedalReleaseTailsAndLatch(const _NT_factory* factory,
+                                                 const _NT_algorithmMemoryPtrs& ptrs,
+                                                 const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const float sr = 48000.0f;
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    auto setMaxRelease = [&](_NT_algorithm* alg, std::vector<int16_t>& vals, int eng) {
+        if (eng == kEngineVector) {
+            vals[kParamVRelease] = kLogParamMax;
+            factory->parameterChanged(alg, kParamVRelease);
+        } else if (eng == kEngineHalyard) {
+            vals[kParamHE2Release] = kLogParamMax;
+            factory->parameterChanged(alg, kParamHE2Release);
+        } else {
+            vals[kParamSRelease] = kLogParamMax;
+            factory->parameterChanged(alg, kParamSRelease);
+        }
+    };
+
+    // 1. Descending & ascending pedal-held notes with no keys held: release tail keeps
+    //    the sounding note's pitch across Vector, Halyard, and Strata.
+    struct NotePairCase {
+        uint8_t firstNote;
+        uint8_t secondNote;
+        float expectedHz;
+    };
+    const NotePairCase cases[] = {
+        { 64, 60, 261.63f }, // descending (repro case 1)
+        { 72, 48, 130.81f }, // descending wide (repro case 2)
+        { 60, 64, 329.63f }, // ascending
+    };
+
+    for (int eng = 0; eng < kNumEngines; ++eng) {
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureCleanSinePatch(factory, alg, vals, eng, 0);
+            setMaxRelease(alg, vals, eng);
+
+            factory->midiMessage(alg, 0xB0, 64, 127);
+            factory->midiMessage(alg, 0x90, cases[c].firstNote, 120);
+            for (int b = 0; b < 100; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            factory->midiMessage(alg, 0x80, cases[c].firstNote, 0);
+
+            factory->midiMessage(alg, 0x90, cases[c].secondNote, 50);
+            std::vector<float> heldCapture;
+            for (int b = 0; b < 300; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 120) {
+                    for (size_t f = 0; f < nf; ++f)
+                        heldCapture.push_back(bus[busIdx(12, nf, f)]);
+                }
+            }
+            factory->midiMessage(alg, 0x80, cases[c].secondNote, 0);
+
+            const float heldFreq = measureDominantFreq(heldCapture, 0, heldCapture.size(), sr);
+            assert(fabsf(heldFreq - cases[c].expectedHz) / cases[c].expectedHz < 0.015f);
+
+            // Lift sustain pedal and measure pitch 100..250 ms into the release tail
+            factory->midiMessage(alg, 0xB0, 64, 0);
+            std::vector<float> tailCapture;
+            for (int b = 0; b < 500; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 200) {
+                    for (size_t f = 0; f < nf; ++f)
+                        tailCapture.push_back(bus[busIdx(12, nf, f)]);
+                }
+            }
+            const float tailFreq = measureDominantFreq(tailCapture, 0, tailCapture.size(), sr);
+            assert(fabsf(tailFreq - cases[c].expectedHz) / cases[c].expectedHz < 0.015f);
+        }
+    }
+
+    // 2. Release tail accent/velocity stays with the sounding note (Vector and Strata read
+    //    accentFlag during release; older pedal-held note's velocity must not alter the tail).
+    const int accEngines[] = { kEngineVector, kEngineStrata };
+    for (size_t e = 0; e < 2; ++e) {
+        const int eng = accEngines[e];
+        double tailRms[2] = { 0.0, 0.0 };
+        const uint8_t olderVel[2] = { 40, 120 }; // unaccented vs accented older note
+
+        for (int v = 0; v < 2; ++v) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureCleanSinePatch(factory, alg, vals, eng, 0);
+            setMaxRelease(alg, vals, eng);
+            if (eng == kEngineVector) {
+                vals[kParamVR1Src] = 3; // Accent -> VCA +80%
+                vals[kParamVR1Dst] = 3;
+                vals[kParamVR1Amt] = 80;
+                factory->parameterChanged(alg, kParamVR1Src);
+                factory->parameterChanged(alg, kParamVR1Dst);
+                factory->parameterChanged(alg, kParamVR1Amt);
+            } else {
+                vals[kParamSR1Src] = 4; // Accent -> Level +80%
+                vals[kParamSR1Dst] = 4;
+                vals[kParamSR1Amt] = 80;
+                factory->parameterChanged(alg, kParamSR1Src);
+                factory->parameterChanged(alg, kParamSR1Dst);
+                factory->parameterChanged(alg, kParamSR1Amt);
+            }
+
+            factory->midiMessage(alg, 0xB0, 64, 127);
+            factory->midiMessage(alg, 0x90, 64, olderVel[v]);
+            for (int b = 0; b < 100; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            factory->midiMessage(alg, 0x80, 64, 0);
+
+            factory->midiMessage(alg, 0x90, 60, 50); // sounding unaccented note
+            for (int b = 0; b < 300; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            factory->midiMessage(alg, 0x80, 60, 0);
+            factory->midiMessage(alg, 0xB0, 64, 0);
+
+            double sumSq = 0.0;
+            size_t count = 0;
+            for (int b = 0; b < 500; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 200) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const double s = static_cast<double>(bus[busIdx(12, nf, f)]);
+                        sumSq += s * s;
+                        ++count;
+                    }
+                }
+            }
+            tailRms[v] = sqrt(sumSq / static_cast<double>(count));
+            assert(tailRms[v] > 0.2);
+        }
+        assert(fabs(tailRms[1] - tailRms[0]) / tailRms[0] < 0.01);
+    }
+
+    // 3. Pedal-up with keys still physically held resumes newest physically held key (all engines)
+    for (int eng = 0; eng < kNumEngines; ++eng) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureCleanSinePatch(factory, alg, vals, eng, 0);
+
+        factory->midiMessage(alg, 0xB0, 64, 127);
+        factory->midiMessage(alg, 0x90, 60, 80);  // physically held (older)
+        for (int b = 0; b < 40; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0x90, 67, 110); // physically held (newest -> 392.00 Hz)
+        for (int b = 0; b < 40; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0x90, 64, 120); // pedal-held
+        for (int b = 0; b < 40; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0x80, 64, 0);
+        factory->midiMessage(alg, 0x90, 48, 50);  // pedal-held sounding note (130.81 Hz)
+        for (int b = 0; b < 120; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        factory->midiMessage(alg, 0x80, 48, 0);
+
+        // Lift pedal -> must move directly to note 67 (392.00 Hz) and stay gated
+        factory->midiMessage(alg, 0xB0, 64, 0);
+        std::vector<float> resumedCapture;
+        for (int b = 0; b < 400; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 200) {
+                for (size_t f = 0; f < nf; ++f)
+                    resumedCapture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float resumedFreq = measureDominantFreq(resumedCapture, 0, resumedCapture.size(), sr);
+        assert(fabsf(resumedFreq - 392.00f) / 392.00f < 0.015f);
+    }
+
+    // 4. Gate CV assigned + Pitch CV = None: latched pitch after pedal-up is last sounding MIDI note
+    for (int eng = 0; eng < kNumEngines; ++eng) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureCleanSinePatch(factory, alg, vals, eng, 0);
+        vals[kParamPitchCv] = 0;
+        vals[kParamGateCv] = 2;
+
+        factory->midiMessage(alg, 0xB0, 64, 127);
+        factory->midiMessage(alg, 0x90, 72, 120);
+        factory->midiMessage(alg, 0x80, 72, 0);
+        factory->midiMessage(alg, 0x90, 48, 50);
+        factory->midiMessage(alg, 0x80, 48, 0);
+        for (int b = 0; b < 120; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f)
+                bus[busIdx(1, nf, f)] = 5.0f;
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+
+        // Lift pedal while Gate CV stays high -> pitch stays latched at 48 (130.81 Hz)
+        factory->midiMessage(alg, 0xB0, 64, 0);
+        std::vector<float> latchedCapture;
+        for (int b = 0; b < 400; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f)
+                bus[busIdx(1, nf, f)] = 5.0f;
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 200) {
+                for (size_t f = 0; f < nf; ++f)
+                    latchedCapture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float latchedFreq = measureDominantFreq(latchedCapture, 0, latchedCapture.size(), sr);
+        assert(fabsf(latchedFreq - 130.81f) / 130.81f < 0.015f);
+
+        // Drop Gate CV and retrigger -> still plays latched MIDI note 48 (130.81 Hz)
+        for (int b = 0; b < 40; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        latchedCapture.clear();
+        for (int b = 0; b < 400; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f)
+                bus[busIdx(1, nf, f)] = 5.0f;
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 200) {
+                for (size_t f = 0; f < nf; ++f)
+                    latchedCapture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float retriggeredFreq = measureDominantFreq(latchedCapture, 0, latchedCapture.size(), sr);
+        assert(fabsf(retriggeredFreq - 130.81f) / 130.81f < 0.015f);
+    }
+}
+
 int main() {
     assert(pluginEntry(kNT_selector_version, 0) == kNT_apiVersion13);
     assert(pluginEntry(kNT_selector_numFactories, 0) == 1);
@@ -1154,6 +1404,7 @@ int main() {
     testMidiReleasePitchWithPitchCvTranspose(factory, ptrs, req);
     testAccentThresholdAcrossAllEngines(factory, ptrs, req);
     testEngineSwitchClickSafety(factory, ptrs, req);
+    testSustainPedalReleaseTailsAndLatch(factory, ptrs, req);
 
     free(dram);
     free(sram);

@@ -155,10 +155,7 @@ void VoiceController::midiMessage(uint8_t byte0, uint8_t byte1, uint8_t byte2) {
             const bool down = (val >= 64);
             if (sustainPedal_ && !down) {
                 sustainPedal_ = false;
-                for (int n = 0; n < 128; ++n) {
-                    if (noteOrder_[n] != 0 && notePressCount_[n] == 0)
-                        releaseMidiNote(static_cast<uint8_t>(n));
-                }
+                releaseSustainedNotes();
             } else {
                 sustainPedal_ = down;
             }
@@ -229,6 +226,24 @@ void VoiceController::releaseMidiNote(uint8_t note) {
     if (activeMidiNote_ != static_cast<int>(note))
         return;
 
+    resumeAfterActiveRelease();
+}
+
+void VoiceController::releaseSustainedNotes() {
+    bool activeReleased = false;
+    for (int n = 0; n < 128; ++n) {
+        if (noteOrder_[n] != 0 && notePressCount_[n] == 0) {
+            noteOrder_[n] = 0;
+            noteVelocity_[n] = 0;
+            if (activeMidiNote_ == n)
+                activeReleased = true;
+        }
+    }
+    if (activeReleased)
+        resumeAfterActiveRelease();
+}
+
+void VoiceController::resumeAfterActiveRelease() {
     const int resumed = newestHeldNote();
     if (resumed >= 0) {
         activeMidiNote_ = resumed;

@@ -269,6 +269,171 @@ static void testVoiceControllerAutoCvMidiAndPanic() {
     assert(!nc.gate && fabsf(nc.midiPitch - 78.0f) < 0.001f);
 }
 
+static void testSustainPedalBatchRelease() {
+    VoiceController vc;
+    CvSample emptyCv = { false, 0.0f, false, 0.0f, false, 0.0f, false, 0.0f };
+    NoteControl nc = {};
+
+    // 1. Descending notes while sustain held, all keys released -> pedal-up keeps sounding note
+    //    pitch, velocity, accent, and MIDI fallback modCv (accented -> unaccented).
+    vc.reset(48000.0f);
+    vc.midiMessage(0xB0, 64, 127);
+    vc.midiMessage(0x90, 64, 120);
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x80, 64, 0);
+    vc.midiMessage(0x90, 60, 50);
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x80, 60, 0);
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.gate);
+    assert(vc.heldNoteCount() == 2);
+    assert(fabsf(nc.midiPitch - 60.0f) < 0.001f);
+    assert(fabsf(nc.velocity - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(fabsf(nc.accent - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(!nc.accentFlag);
+
+    vc.midiMessage(0xB0, 64, 0);
+    vc.processSample(emptyCv, true, nc);
+    assert(!nc.gate && !nc.retrigger && !nc.legatoChange);
+    assert(vc.heldNoteCount() == 0);
+    assert(vc.activeMidiNote() == -1);
+    assert(fabsf(nc.midiPitch - 60.0f) < 0.001f);
+    assert(fabsf(nc.velocity - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(fabsf(nc.accent - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(fabsf(nc.modCv - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(!nc.accentFlag);
+
+    // 2. Descending wide interval (72 vel=40 -> 48 vel=115, unaccented -> accented)
+    vc.reset(48000.0f);
+    vc.midiMessage(0xB0, 64, 127);
+    vc.midiMessage(0x90, 72, 40);
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x80, 72, 0);
+    vc.midiMessage(0x90, 48, 115);
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x80, 48, 0);
+    vc.midiMessage(0xB0, 64, 0);
+    vc.processSample(emptyCv, true, nc);
+    assert(!nc.gate && !nc.retrigger && !nc.legatoChange);
+    assert(vc.heldNoteCount() == 0);
+    assert(fabsf(nc.midiPitch - 48.0f) < 0.001f);
+    assert(fabsf(nc.velocity - (115.0f / 127.0f)) < 1.0e-5f);
+    assert(fabsf(nc.accent - (115.0f / 127.0f)) < 1.0e-5f);
+    assert(nc.accentFlag);
+
+    // 3. Ascending notes (60 vel=120 -> 64 vel=50) -> pedal-up keeps 64, vel=50, unaccented
+    vc.reset(48000.0f);
+    vc.midiMessage(0xB0, 64, 127);
+    vc.midiMessage(0x90, 60, 120);
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x80, 60, 0);
+    vc.midiMessage(0x90, 64, 50);
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x80, 64, 0);
+    vc.midiMessage(0xB0, 64, 0);
+    vc.processSample(emptyCv, true, nc);
+    assert(!nc.gate && !nc.retrigger && !nc.legatoChange);
+    assert(vc.heldNoteCount() == 0);
+    assert(fabsf(nc.midiPitch - 64.0f) < 0.001f);
+    assert(fabsf(nc.velocity - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(fabsf(nc.accent - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(!nc.accentFlag);
+
+    // 4. Multiple keys still physically held alongside pedal-held notes -> resumes newest
+    //    physically held key directly without passing through released pedal-held notes.
+    vc.reset(48000.0f);
+    vc.midiMessage(0xB0, 64, 127);
+    vc.midiMessage(0x90, 72, 120); // pedal-held
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x80, 72, 0);
+    vc.midiMessage(0x90, 60, 40);  // physically held (older)
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x90, 67, 110); // physically held (newest)
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x90, 64, 115); // pedal-held (newer than 67, higher than 48)
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x80, 64, 0);
+    vc.midiMessage(0x90, 48, 50);  // pedal-held (sounding)
+    vc.processSample(emptyCv, true, nc);
+    vc.midiMessage(0x80, 48, 0);
+    assert(vc.heldNoteCount() == 5);
+    assert(vc.activeMidiNote() == 48);
+
+    vc.midiMessage(0xB0, 64, 0);
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.gate && !nc.retrigger && nc.legatoChange);
+    assert(vc.heldNoteCount() == 2);
+    assert(vc.activeMidiNote() == 67);
+    assert(fabsf(nc.midiPitch - 67.0f) < 0.001f);
+    assert(fabsf(nc.velocity - (110.0f / 127.0f)) < 1.0e-5f);
+    assert(fabsf(nc.accent - (110.0f / 127.0f)) < 1.0e-5f);
+    assert(nc.accentFlag);
+
+    // 5. Same held-key resume with allowMidiLegato=false (Halyard Legato Off) retriggers
+    vc.reset(48000.0f);
+    vc.midiMessage(0xB0, 64, 127);
+    vc.midiMessage(0x90, 65, 105); // physically held
+    vc.processSample(emptyCv, false, nc);
+    vc.midiMessage(0x90, 60, 50);  // pedal-held sounding note
+    vc.processSample(emptyCv, false, nc);
+    vc.midiMessage(0x80, 60, 0);
+    vc.midiMessage(0xB0, 64, 0);
+    vc.processSample(emptyCv, false, nc);
+    assert(nc.gate && nc.retrigger && !nc.legatoChange);
+    assert(vc.activeMidiNote() == 65);
+    assert(fabsf(nc.midiPitch - 65.0f) < 0.001f);
+    assert(nc.accentFlag);
+
+    // 6. Sounding key itself is still physically held while older note is pedal-held ->
+    //    lifting sustain does not retrigger or disturb sounding note.
+    vc.reset(48000.0f);
+    vc.midiMessage(0xB0, 64, 127);
+    vc.midiMessage(0x90, 72, 120);
+    vc.processSample(emptyCv, false, nc);
+    vc.midiMessage(0x80, 72, 0);
+    vc.midiMessage(0x90, 60, 50);
+    vc.processSample(emptyCv, false, nc);
+    vc.midiMessage(0xB0, 64, 0);
+    vc.processSample(emptyCv, false, nc);
+    assert(nc.gate && !nc.retrigger && !nc.legatoChange);
+    assert(vc.heldNoteCount() == 1);
+    assert(vc.activeMidiNote() == 60);
+    assert(fabsf(nc.midiPitch - 60.0f) < 0.001f);
+    assert(fabsf(nc.velocity - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(!nc.accentFlag);
+
+    // 7. Gate CV assigned + Pitch CV = None: latched pitch & vel/accent after pedal-up
+    //    belong to the last sounding MIDI note, including across subsequent CV Gate retriggers.
+    vc.reset(48000.0f);
+    CvSample gateOnly = { false, 0.0f, true, 5.0f, false, 0.0f, false, 0.0f };
+    vc.processSample(gateOnly, true, nc);
+    vc.midiMessage(0xB0, 64, 127);
+    vc.midiMessage(0x90, 72, 120);
+    vc.midiMessage(0x80, 72, 0);
+    vc.midiMessage(0x90, 48, 50);
+    vc.midiMessage(0x80, 48, 0);
+    vc.processSample(gateOnly, true, nc);
+    assert(nc.gate && fabsf(nc.midiPitch - 48.0f) < 0.001f);
+
+    vc.midiMessage(0xB0, 64, 0);
+    vc.processSample(gateOnly, true, nc);
+    assert(nc.gate);
+    assert(vc.heldNoteCount() == 0);
+    assert(fabsf(nc.midiPitch - 48.0f) < 0.001f);
+    assert(fabsf(nc.velocity - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(fabsf(nc.accent - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(!nc.accentFlag);
+
+    gateOnly.gateCvVolts = 0.0f;
+    vc.processSample(gateOnly, true, nc);
+    assert(!nc.gate && fabsf(nc.midiPitch - 48.0f) < 0.001f);
+    gateOnly.gateCvVolts = 5.0f;
+    vc.processSample(gateOnly, true, nc);
+    assert(nc.gate && nc.retrigger && fabsf(nc.midiPitch - 48.0f) < 0.001f);
+    assert(fabsf(nc.velocity - (50.0f / 127.0f)) < 1.0e-5f);
+    assert(!nc.accentFlag);
+}
+
 static void testFxRackDelayAndReverbStability() {
     FxRackDram* dram = static_cast<FxRackDram*>(calloc(1, sizeof(FxRackDram)));
     assert(dram != nullptr);
@@ -364,6 +529,7 @@ static void testFxRackDelayAndReverbStability() {
 int main() {
     testMathAndOscillators();
     testVoiceControllerAutoCvMidiAndPanic();
+    testSustainPedalBatchRelease();
     testFxRackDelayAndReverbStability();
     puts("core_dsp_test: all tests passed");
     return 0;
