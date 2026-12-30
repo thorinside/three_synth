@@ -1,5 +1,5 @@
 PLUGIN_NAME := three_synth
-PLUGIN_SOURCES := src/three_synth.cpp
+PLUGIN_SOURCES := src/three_synth.cpp src/voice_controller.cpp src/fx_rack.cpp
 
 UNAME_S := $(shell uname -s)
 TARGET ?= hardware
@@ -42,6 +42,9 @@ OUTPUT := plugins/$(PLUGIN_NAME).$(EXT)
 OBJECTS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(PLUGIN_SOURCES))
 DEPS := $(OBJECTS:.o=.d)
 
+CORE_DSP_TEST := build/unit/core_dsp_test
+UNIT_TESTS := $(CORE_DSP_TEST)
+
 all: $(OUTPUT)
 
 $(OUTPUT): $(OBJECTS)
@@ -58,6 +61,15 @@ hardware:
 
 test:
 	@$(MAKE) TARGET=test all
+
+$(CORE_DSP_TEST): tests/core_dsp_test.cpp src/dsp_common.h src/voice_controller.h src/voice_controller.cpp src/fx_rack.h src/fx_rack.cpp
+	@mkdir -p $(@D)
+	$(NATIVE_CXX) -std=c++11 -O1 -g $(COMMON_WARNINGS) -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc \
+		tests/core_dsp_test.cpp src/voice_controller.cpp src/fx_rack.cpp -o $@
+
+unit: $(UNIT_TESTS)
+	ASAN_OPTIONS=detect_leaks=0 $(CORE_DSP_TEST)
 
 inspect: hardware
 	$(PYTHON) scripts/inspect_elf.py $(ARM_READELF) $(ARM_NM) plugins/$(PLUGIN_NAME).o
@@ -76,4 +88,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all hardware test inspect size static-analysis clean
+.PHONY: all hardware test unit inspect size static-analysis clean

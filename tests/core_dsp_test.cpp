@@ -1,0 +1,300 @@
+#include "dsp_common.h"
+#include "fx_rack.h"
+#include "voice_controller.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+using namespace three;
+
+static void testMathAndOscillators() {
+    // fastSine01 accuracy across a full cycle
+    for (int i = 0; i < 1000; ++i) {
+        const float p = static_cast<float>(i) / 1000.0f;
+        const float approx = fastSine01(p);
+        const float exact = sinf(p * kTwoPi);
+        assert(fabsf(approx - exact) < 1.0e-4f);
+    }
+
+    // fastTanh monotonicity and saturation
+    assert(fabsf(fastTanh(0.0f)) < 1.0e-6f);
+    assert(fastTanh(10.0f) == 1.0f);
+    assert(fastTanh(-10.0f) == -1.0f);
+    float prev = -2.0f;
+    for (int i = -400; i <= 400; ++i) {
+        const float x = static_cast<float>(i) * 0.01f;
+        const float y = fastTanh(x);
+        assert(y >= prev - 1.0e-6f);
+        assert(fabsf(y - tanhf(x)) < 0.01f);
+        prev = y;
+    }
+
+    // Log parameter round-trip
+    const float fMin = 20.0f;
+    const float fMax = 18000.0f;
+    const int raw2400 = valueToLogParam(2400.0f, 1000, fMin, fMax);
+    const float back2400 = logParamToValue(raw2400, 1000, fMin, fMax);
+    assert(fabsf(back2400 - 2400.0f) < 15.0f);
+    assert(fabsf(logParamToValue(0, 1000, fMin, fMax) - fMin) < 1.0e-3f);
+    assert(fabsf(logParamToValue(1000, 1000, fMin, fMax) - fMax) < 1.0f);
+
+    // Band-limited waves produce finite, bounded output
+    const float dt = 440.0f / 48000.0f;
+    for (int w = 0; w < 4; ++w) {
+        float phase = 0.0f;
+        float peak = 0.0f;
+        for (int i = 0; i < 4800; ++i) {
+            const float y = renderWave(static_cast<WaveShape>(w), phase, dt, 0.25f);
+            assert(isfinite(y));
+            if (fabsf(y) > peak)
+                peak = fabsf(y);
+            phase += dt;
+            if (phase >= 1.0f)
+                phase -= 1.0f;
+        }
+        assert(peak > 0.8f && peak <= 1.5f);
+    }
+
+    // TPT SVF and BiquadFilter remain finite at extreme cutoff/Q across sample rates
+    const float rates[] = { 32000.0f, 44100.0f, 48000.0f, 88200.0f, 96000.0f };
+    for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+        TptSvf svf;
+        BiquadFilter bq;
+        svf.setParams(18000.0f, 24.0f, rates[r]);
+        bq.setLowpass(15000.0f, 20.0f, rates[r]);
+        Xorshift32 rng(42u + static_cast<uint32_t>(r));
+        for (int i = 0; i < 2000; ++i) {
+            const float in = rng.nextBipolar() * 0.25f;
+            float lp, bp, hp;
+            svf.process(in, lp, bp, hp);
+            const float bqy = bq.process(in);
+            assert(isfinite(lp) && isfinite(bp) && isfinite(hp) && isfinite(bqy));
+        }
+    }
+}
+
+static void testVoiceControllerAutoCvMidiAndPanic() {
+    VoiceController vc;
+    vc.reset(48000.0f);
+    vc.setMidiChannel(0);
+    vc.setZeroVoltMidiNote(48);
+    vc.setBendRangeSemitones(2.0f);
+    vc.setAccentThresholdVolts(2.5f);
+
+    CvSample emptyCv = { false, 0.0f, false, 0.0f, false, 0.0f, false, 0.0f };
+    NoteControl nc = {};
+
+    // MIDI Note On -> retrigger + pitch
+    vc.midiMessage(0x90, 60, 110);
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.gate);
+    assert(nc.retrigger);
+    assert(!nc.legatoChange);
+    assert(fabsf(nc.midiPitch - 60.0f) < 0.001f);
+    assert(nc.accentFlag); // vel 110 >= 100
+
+    // Overlapping MIDI Note On with allowMidiLegato=true -> legato, no retrigger
+    vc.midiMessage(0x90, 64, 80);
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.gate);
+    assert(!nc.retrigger);
+    assert(nc.legatoChange);
+    assert(fabsf(nc.midiPitch - 64.0f) < 0.001f);
+    assert(!nc.accentFlag);
+
+    // Overlapping MIDI Note On with allowMidiLegato=false -> retrigger
+    vc.midiMessage(0x90, 67, 80);
+    vc.processSample(emptyCv, false, nc);
+    assert(nc.gate);
+    assert(nc.retrigger);
+    assert(fabsf(nc.midiPitch - 67.0f) < 0.001f);
+
+    // Last-note priority on Note Off
+    vc.midiMessage(0x80, 67, 0);
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.gate);
+    assert(nc.legatoChange);
+    assert(fabsf(nc.midiPitch - 64.0f) < 0.001f);
+
+    // CC 64 Sustain holds released notes
+    vc.midiMessage(0xB0, 64, 127);
+    vc.midiMessage(0x80, 64, 0);
+    vc.midiMessage(0x80, 60, 0);
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.gate);
+    assert(vc.heldNoteCount() == 2);
+
+    vc.midiMessage(0xB0, 64, 0);
+    vc.processSample(emptyCv, true, nc);
+    assert(!nc.gate);
+    assert(vc.heldNoteCount() == 0);
+
+    // Pitch CV acts as transpose when Gate CV is None
+    vc.midiMessage(0x90, 60, 90);
+    CvSample transposeCv = { true, 1.0f, false, 0.0f, false, 0.0f, false, 0.0f };
+    vc.processSample(transposeCv, true, nc);
+    assert(nc.gate);
+    assert(fabsf(nc.midiPitch - 72.0f) < 0.001f);
+
+    // MIDI channel filtering
+    vc.setMidiChannel(2); // Channel 2 only (0-based 1)
+    vc.midiMessage(0x90, 50, 100); // ch 1 ignored
+    vc.processSample(emptyCv, true, nc);
+    assert(!nc.gate);
+    vc.midiMessage(0x91, 50, 100); // ch 2 accepted
+    vc.processSample(emptyCv, true, nc);
+    assert(nc.gate && fabsf(nc.midiPitch - 50.0f) < 0.001f);
+
+    // CV Gate Schmitt trigger hysteresis (>1.5V rise, <1.0V fall)
+    vc.setMidiChannel(0);
+    CvSample cv = { true, 1.0f, true, 1.4f, true, 3.0f, true, 2.5f };
+    vc.processSample(cv, true, nc);
+    assert(!nc.gate); // 1.4V does not trigger rise
+
+    cv.gateCvVolts = 1.6f;
+    vc.processSample(cv, true, nc);
+    assert(nc.gate && nc.retrigger);
+    assert(fabsf(nc.midiPitch - 60.0f) < 0.001f); // 48 + 1V*12
+    assert(nc.accentFlag); // 3.0V >= 2.5V
+    assert(fabsf(nc.modCv - 0.5f) < 0.001f);
+
+    // Dead band (1.2V) stays high without retriggering
+    cv.gateCvVolts = 1.2f;
+    cv.pitchCvVolts = 2.0f;
+    vc.processSample(cv, true, nc);
+    assert(nc.gate && !nc.retrigger);
+    assert(fabsf(nc.midiPitch - 72.0f) < 0.001f);
+
+    // MIDI Note Off cannot release CV-owned gate
+    vc.midiMessage(0x90, 40, 100);
+    vc.midiMessage(0x80, 40, 0);
+    vc.processSample(cv, true, nc);
+    assert(nc.gate);
+
+    // Panic (MIDI Stop 0xFC) hushes even while CV gate stays high, until fresh edge
+    vc.midiRealtime(0xFC);
+    vc.processSample(cv, true, nc);
+    assert(!nc.gate);
+
+    // Still hushed while gate stays high
+    cv.gateCvVolts = 5.0f;
+    vc.processSample(cv, true, nc);
+    assert(!nc.gate);
+
+    // Drops below 1.0V then rises >1.5V -> fresh edge triggers again
+    cv.gateCvVolts = 0.5f;
+    vc.processSample(cv, true, nc);
+    assert(!nc.gate);
+    cv.gateCvVolts = 2.0f;
+    vc.processSample(cv, true, nc);
+    assert(nc.gate && nc.retrigger);
+
+    // Hard panic via CC 120 and System Reset 0xFF
+    vc.midiMessage(0xB0, 120, 0);
+    assert(vc.consumeHardSilenceFlag());
+    assert(!vc.consumeHardSilenceFlag());
+    vc.midiRealtime(0xFF);
+    assert(vc.consumeHardSilenceFlag());
+}
+
+static void testFxRackDelayAndReverbStability() {
+    FxRackDram* dram = static_cast<FxRackDram*>(calloc(1, sizeof(FxRackDram)));
+    assert(dram != nullptr);
+    FxRack fx;
+
+    const float rates[] = { 32000.0f, 48000.0f, 96000.0f };
+    for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+        const float sr = rates[r];
+        fx.init(dram, sr);
+
+        FxSettings s = {};
+        s.delayTimeMs = 150.0f;
+        s.delayFeedback = 0.92f; // max feedback
+        s.delayLpHz = 3600.0f;
+        s.delaySendGain = 1.0f;
+        s.delayReturnGain = 0.85f;
+        s.delayToReverbGain = 0.5f;
+        s.updateReverbDecay = true;
+        s.reverbSendGain = 1.0f;
+        s.reverbDecaySec = 4.0f;
+        s.reverbWetGain = 0.8f;
+        fx.setSettings(s);
+
+        // Feed an impulse + DC bias into FX and verify bounded output and DC rejection
+        float maxAbs = 0.0f;
+        float tailDcSum = 0.0f;
+        const int totalSamples = static_cast<int>(sr * 2.0f);
+        for (int i = 0; i < totalSamples; ++i) {
+            const float in = (i < 64) ? 0.8f : 0.0f;
+            float oL = 0.0f, oR = 0.0f;
+            fx.processSample(in, in, 0.0f, oL, oR);
+            assert(isfinite(oL) && isfinite(oR));
+            if (fabsf(oL) > maxAbs)
+                maxAbs = fabsf(oL);
+            if (fabsf(oR) > maxAbs)
+                maxAbs = fabsf(oR);
+            if (i >= totalSamples - 4096)
+                tailDcSum += oL;
+        }
+        assert(maxAbs > 0.2f && maxAbs < 10.0f);
+        assert(fabsf(tailDcSum / 4096.0f) < 0.05f);
+        assert(fx.reverbActive());
+    }
+
+    // Verify reverb tail bridging and auto-idle when switching to Vector/Strata (reverbSend=0)
+    fx.init(dram, 48000.0f);
+    FxSettings halyard = {};
+    halyard.delayTimeMs = 120.0f;
+    halyard.delayFeedback = 0.2f;
+    halyard.delayLpHz = 3600.0f;
+    halyard.delaySendGain = 0.2f;
+    halyard.delayReturnGain = 0.2f;
+    halyard.delayToReverbGain = 0.2f;
+    halyard.updateReverbDecay = true;
+    halyard.reverbSendGain = 1.0f;
+    halyard.reverbDecaySec = 0.4f;
+    halyard.reverbWetGain = 1.0f;
+    fx.setSettings(halyard);
+
+    for (int i = 0; i < 480; ++i) {
+        float oL, oR;
+        fx.processSample((i < 32) ? 0.9f : 0.0f, (i < 32) ? 0.9f : 0.0f, 0.0f, oL, oR);
+    }
+    assert(fx.reverbActive());
+
+    // Switch to Vector: reverb send becomes 0, updateReverbDecay=false
+    FxSettings vec = halyard;
+    vec.delayToReverbGain = 0.0f;
+    vec.updateReverbDecay = false;
+    vec.reverbSendGain = 0.0f;
+    fx.setSettings(vec);
+
+    // Tail should still be audible immediately after switch
+    float bridgePeak = 0.0f;
+    for (int i = 0; i < 2000; ++i) {
+        float oL, oR;
+        fx.processSample(0.0f, 0.0f, 0.0f, oL, oR);
+        if (fabsf(oL) > bridgePeak)
+            bridgePeak = fabsf(oL);
+    }
+    assert(bridgePeak > 0.01f);
+
+    // After sufficient silence (~3 seconds for 0.4s RT60), reverb auto-idles
+    for (int i = 0; i < 160000; ++i) {
+        float oL, oR;
+        fx.processSample(0.0f, 0.0f, 0.0f, oL, oR);
+    }
+    assert(!fx.reverbActive());
+
+    free(dram);
+}
+
+int main() {
+    testMathAndOscillators();
+    testVoiceControllerAutoCvMidiAndPanic();
+    testFxRackDelayAndReverbStability();
+    puts("core_dsp_test: all tests passed");
+    return 0;
+}
