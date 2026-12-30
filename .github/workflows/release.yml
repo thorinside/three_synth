@@ -1,0 +1,106 @@
+name: Verify and release
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi \
+            libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-dev \
+            cppcheck \
+            unzip
+
+      - name: Verify toolchain
+        run: |
+          arm-none-eabi-g++ --version
+          arm-none-eabi-nm --version
+          arm-none-eabi-readelf --version
+          arm-none-eabi-size --version
+          g++ --version
+          cppcheck --version
+          python3 --version
+
+      - name: Run build and verification checks
+        run: make ci
+
+      - name: Package SD-card release archive
+        run: make package
+
+      - name: Verify packaged archive contents and extracted ELF
+        run: |
+          unzip -t build/three_synth.zip
+          unzip -l build/three_synth.zip
+          python3 scripts/package_release.py --verify-only --output build/three_synth.zip
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          unzip -q build/three_synth.zip -d "$tmp_dir"
+          cmp -s plugins/three_synth.o "$tmp_dir/programs/plug-ins/three_synth.o"
+          python3 scripts/inspect_elf.py arm-none-eabi-readelf arm-none-eabi-nm "$tmp_dir/programs/plug-ins/three_synth.o"
+
+      - name: Upload release package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: three-synth-package
+          path: build/three_synth.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: three-synth-package
+          path: build
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid semver release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          if [[ ! -f build/three_synth.zip ]]; then
+            echo "Expected packaged archive build/three_synth.zip not found" >&2
+            exit 1
+          fi
+          flags=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            flags+=(--prerelease)
+          else
+            flags+=(--latest)
+          fi
+          gh release create "$RELEASE_TAG" build/three_synth.zip \
+            --verify-tag "${flags[@]}" \
+            --title "Three-Engine Synth $RELEASE_TAG" \
+            --notes-file .github/release-notes.md
