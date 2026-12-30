@@ -403,6 +403,7 @@ struct ThreeAlgorithm : public _NT_algorithm {
           volumeSmooth(0.7f),
           volumeSmoothCoeff(tauToCoeff(0.012f, sr)),
           fxDirty(true),
+          fxMutedAfterPanic(false),
           hasStepped(false),
           lastNote(),
           pageSet() {
@@ -444,6 +445,7 @@ struct ThreeAlgorithm : public _NT_algorithm {
     float volumeSmooth;
     float volumeSmoothCoeff;
     bool fxDirty;
+    bool fxMutedAfterPanic;
     bool hasStepped;
 
     NoteControl lastNote;
@@ -1060,6 +1062,7 @@ static void step(_NT_algorithm* self, float* busFrames, int numFramesBy4) {
         alg->halyardVoice.hardSilence();
         alg->strataVoice.hardSilence();
         alg->fxRack.clear();
+        alg->fxMutedAfterPanic = true;
     } else if (!alg->hasStepped) {
         // First audio block after construct/preset load: apply selected engine and snap smoothers.
         alg->activeEngine = alg->pendingEngine;
@@ -1139,6 +1142,9 @@ static void step(_NT_algorithm* self, float* busFrames, int numFramesBy4) {
         NoteControl nc;
         alg->controller.processSample(cv, allowMidiLegato, nc);
         alg->lastNote = nc;
+        if (nc.gate || nc.retrigger) {
+            alg->fxMutedAfterPanic = false;
+        }
 
         float dryL = 0.0f;
         float dryR = 0.0f;
@@ -1168,9 +1174,11 @@ static void step(_NT_algorithm* self, float* busFrames, int numFramesBy4) {
             delayModSec = oldMod * wOld + delayModSec * wNew;
         }
 
-        float fxL = 0.0f;
-        float fxR = 0.0f;
-        alg->fxRack.processSampleWithSend(dryL, dryR, delaySend, delayModSec, fxL, fxR);
+        float fxL = dryL;
+        float fxR = dryR;
+        if (!alg->fxMutedAfterPanic) {
+            alg->fxRack.processSampleWithSend(dryL, dryR, delaySend, delayModSec, fxL, fxR);
+        }
 
         alg->volumeSmooth += alg->volumeSmoothCoeff * (alg->volumeTarget - alg->volumeSmooth);
         float limL = applyEngineLimiter(alg->activeEngine, fxL);

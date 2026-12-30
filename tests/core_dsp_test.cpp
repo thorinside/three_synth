@@ -173,30 +173,100 @@ static void testVoiceControllerAutoCvMidiAndPanic() {
     vc.processSample(cv, true, nc);
     assert(nc.gate);
 
-    // Panic (MIDI Stop 0xFC) hushes even while CV gate stays high, until fresh edge
-    vc.midiRealtime(0xFC);
-    vc.processSample(cv, true, nc);
-    assert(!nc.gate);
+    // Soft panics (CC 123, MIDI Stop 0xFC, MIDI channel change) clear MIDI state
+    // (held notes, sustain, pitch bend, CC1) while leaving a CV-held note sounding with no retrigger
+    CvSample cvNoVelMod = { true, 2.0f, true, 5.0f, false, 0.0f, false, 0.0f };
+    for (int ev = 0; ev < 3; ++ev) {
+        vc.setMidiChannel(0);
+        // Ensure CV gate is already high at 2V (MIDI 72)
+        vc.processSample(cvNoVelMod, true, nc);
+        assert(nc.gate && fabsf(nc.midiPitch - 72.0f) < 0.001f);
 
-    // Still hushed while gate stays high
-    cv.gateCvVolts = 5.0f;
-    vc.processSample(cv, true, nc);
-    assert(!nc.gate);
+        // Set held MIDI note, sustain pedal, pitch bend (+2 st), and CC 1 = 127
+        vc.midiMessage(0xB0, 64, 127);
+        vc.midiMessage(0x90, 55, 64); // vel ~= 0.504
+        vc.midiMessage(0xB0, 1, 127); // modCv = 1.0
+        vc.midiMessage(0xE0, 0x7F, 0x7F);
+        for (int i = 0; i < 2000; ++i)
+            vc.processSample(cvNoVelMod, true, nc);
+        assert(vc.heldNoteCount() == 1 && vc.sustainDown());
+        assert(fabsf(nc.midiPitch - 74.0f) < 0.05f);
+        assert(fabsf(nc.modCv - 1.0f) < 0.001f);
 
-    // Drops below 1.0V then rises >1.5V -> fresh edge triggers again
-    cv.gateCvVolts = 0.5f;
-    vc.processSample(cv, true, nc);
-    assert(!nc.gate);
-    cv.gateCvVolts = 2.0f;
-    vc.processSample(cv, true, nc);
-    assert(nc.gate && nc.retrigger);
+        if (ev == 0)
+            vc.midiMessage(0xB0, 123, 0);
+        else if (ev == 1)
+            vc.midiRealtime(0xFC);
+        else
+            vc.setMidiChannel(2);
 
-    // Hard panic via CC 120 and System Reset 0xFF
-    vc.midiMessage(0xB0, 120, 0);
-    assert(vc.consumeHardSilenceFlag());
-    assert(!vc.consumeHardSilenceFlag());
-    vc.midiRealtime(0xFF);
-    assert(vc.consumeHardSilenceFlag());
+        assert(!vc.consumeHardSilenceFlag());
+        vc.processSample(cvNoVelMod, true, nc);
+        assert(nc.gate && !nc.retrigger);
+        assert(vc.heldNoteCount() == 0 && !vc.sustainDown());
+        assert(fabsf(nc.midiPitch - 72.0f) < 0.001f); // bend cleared, CV pitch intact
+        assert(nc.modCv < 0.6f); // CC 1 cleared back to midiVelocity_ fallback
+    }
+    vc.setMidiChannel(0);
+
+    // Hard panics (CC 120 and System Reset 0xFF) silence immediately and latch CV gate off until fresh edge
+    for (int hp = 0; hp < 2; ++hp) {
+        cv.gateCvVolts = 5.0f;
+        vc.processSample(cv, true, nc);
+        assert(nc.gate);
+
+        if (hp == 0)
+            vc.midiMessage(0xB0, 120, 0);
+        else
+            vc.midiRealtime(0xFF);
+        assert(vc.consumeHardSilenceFlag());
+        assert(!vc.consumeHardSilenceFlag());
+
+        vc.processSample(cv, true, nc);
+        assert(!nc.gate);
+
+        // Still latched off while gate stays high
+        cv.gateCvVolts = 5.0f;
+        vc.processSample(cv, true, nc);
+        assert(!nc.gate);
+
+        // Drops below 1.0V then rises >1.5V -> fresh edge triggers again
+        cv.gateCvVolts = 0.5f;
+        vc.processSample(cv, true, nc);
+        assert(!nc.gate);
+        cv.gateCvVolts = 2.0f;
+        vc.processSample(cv, true, nc);
+        assert(nc.gate && nc.retrigger);
+    }
+
+    // With Gate CV = None, CC 123, MIDI Stop 0xFC, and MIDI channel change all release MIDI notes
+    for (int ev = 0; ev < 3; ++ev) {
+        vc.reset(48000.0f);
+        vc.midiMessage(0xB0, 64, 127);
+        vc.midiMessage(0x90, 60, 64);
+        vc.midiMessage(0xB0, 1, 127);
+        vc.midiMessage(0xE0, 0x7F, 0x7F);
+        for (int i = 0; i < 2000; ++i)
+            vc.processSample(emptyCv, true, nc);
+        assert(nc.gate && vc.heldNoteCount() == 1 && vc.sustainDown());
+        assert(fabsf(nc.midiPitch - 62.0f) < 0.05f);
+        assert(fabsf(nc.modCv - 1.0f) < 0.001f);
+
+        if (ev == 0)
+            vc.midiMessage(0xB0, 123, 0);
+        else if (ev == 1)
+            vc.midiRealtime(0xFC);
+        else
+            vc.setMidiChannel(3);
+
+        assert(!vc.consumeHardSilenceFlag());
+        vc.processSample(emptyCv, true, nc);
+        assert(!nc.gate && !nc.retrigger);
+        assert(vc.heldNoteCount() == 0 && !vc.sustainDown());
+        assert(fabsf(nc.midiPitch - 60.0f) < 0.001f);
+        assert(nc.modCv < 0.6f);
+    }
+    vc.setMidiChannel(0);
 
     // Same-block MIDI Note On + Note Off emits a short gate pulse (at the note's pitch) and releases
     vc.reset(48000.0f);

@@ -106,10 +106,10 @@ void VoiceController::panic(bool hardSilence) {
     pendingMidiLegato_ = false;
     midiGate_ = false;
     midiPulseSamplesRemaining_ = 0;
-    if (cvGateHigh_) {
-        cvGateLatchedOff_ = true;
-    }
     if (hardSilence) {
+        if (cvGateHigh_) {
+            cvGateLatchedOff_ = true;
+        }
         hardSilencePending_ = true;
     }
 }

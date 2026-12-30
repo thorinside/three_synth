@@ -41,8 +41,9 @@ public:
     void midiMessage(uint8_t byte0, uint8_t byte1, uint8_t byte2);
     void midiRealtime(uint8_t byte);
 
-    // Clears held MIDI state, sustain, pitch bend, CC1, and forces release.
-    // Returns true if a hard silence (CC 120 / System Reset 0xFF) was requested.
+    // Clears held MIDI state, sustain, pitch bend, and CC1. Soft panics release MIDI-gated
+    // notes while leaving CV-held notes sounding; hard panics (CC 120 / System Reset 0xFF)
+    // also request immediate silence and latch off an active CV gate until a fresh rise.
     void panic(bool hardSilence);
     bool consumeHardSilenceFlag();
 
@@ -91,7 +92,7 @@ private:
     // CV Gate state (Schmitt hysteresis > 1.5 V high, < 1.0 V low)
     bool prevHasGateCv_;
     bool cvGateHigh_;
-    bool cvGateLatchedOff_; // Set on panic while CV gate is held high; clears on gate low
+    bool cvGateLatchedOff_; // Set on hard panic while CV gate is held high; clears on gate low
 
     bool hardSilencePending_;
     float lastMidiPitch_;

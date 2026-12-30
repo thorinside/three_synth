@@ -64,9 +64,9 @@ Select the active engine on the **Main** page with `Engine` (`Vector`, `Halyard`
   - `Vel/Mod CV = None`: uses MIDI **CC 1 (Mod Wheel)** when non-zero, otherwise falls back to the active MIDI note velocity.
 
 ### Panic Messages
-**Three** responds to the following MIDI channel-mode and realtime messages:
-- **CC 123 (All Notes Off)** and MIDI Realtime **Stop (`0xFC`)**: clears held MIDI notes, sustain pedal, pitch bend, and CC 1, and triggers normal envelope release. If `Gate CV` is currently held high, the voice latches off until the CV gate drops below 1.0 V and rises above 1.5 V again.
-- **CC 120 (All Sound Off)** and MIDI Realtime **System Reset (`0xFF`)**: performs the same state reset, applies an internal fast anti-click fade (~5–9 ms, separate from the user envelope `Release` parameter), and clears the shared delay and reverb buffers.
+**Three** responds to the following MIDI channel-mode, realtime, and setup events:
+- **CC 123 (All Notes Off)**, MIDI Realtime **Stop (`0xFC`)**, and changing **`MIDI channel`**: soft MIDI reset — clears held MIDI notes, sustain pedal, pitch bend, and CC 1. When `Gate CV` is `None`, this triggers normal envelope release. When `Gate CV` is assigned and held high, the CV-held note continues sounding uninterrupted without retriggering (removing only any active MIDI pitch bend).
+- **CC 120 (All Sound Off)** and MIDI Realtime **System Reset (`0xFF`)**: hard panic — performs the same MIDI state reset, applies an internal fast anti-click fade (~5–9 ms, separate from the user envelope `Release` parameter), and clears the shared delay and reverb buffers. If `Gate CV` is currently held high, the voice latches off until the CV gate drops below 1.0 V and rises above 1.5 V again.
 
 ### Audio Outputs & Level Ceiling
 - Stereo **`Output L`** (default Output 1 / bus 13) and **`Output R`** (default Output 2 / bus 14), each with independent **`Add` / `Replace`** mode (default `Add`).
@@ -88,7 +88,7 @@ Select the active engine on the **Main** page with `Engine` (`Vector`, `Halyard`
 | Routing | `Gate CV` | `None`, Bus `1..64` | `None` | Schmitt gate (`>1.5 V` rise, `<1.0 V` fall) |
 | Routing | `Accent/Vel CV` | `None`, Bus `1..64` | `None` | 0–5 V accent/velocity lane |
 | Routing | `Vel/Mod CV` | `None`, Bus `1..64` | `None` | 0–5 V / ±5 V external mod lane |
-| Routing | `MIDI channel` | `Omni`, `1..16` | `Omni` | MIDI channel filter |
+| Routing | `MIDI channel` | `Omni`, `1..16` | `Omni` | MIDI channel filter (changing channels clears held MIDI state without interrupting a CV-held note) |
 | Routing | `0V Note` | MIDI `0..127` | `48` (C3, 130.81 Hz) | Pitch CV 0 V reference note |
 | Routing | `Bend range` | `1..24 st` | `2 st` | MIDI Pitch Bend range |
 | Routing | `Accent thresh` | `0.5..5.0 V` | `2.5 V` | Binary threshold on `Accent/Vel CV` for each engine's hard-wired accent path (off below, full at/above); matrix `Accent` source stays continuous 0–5 V |
@@ -149,7 +149,7 @@ Defaults match the *Copper Current* voice patch:
 ## Troubleshooting
 
 - **No sound over MIDI:** Check `Routing / Gate CV` is set to `None` (when a Gate CV bus is assigned, CV Gate owns triggering) and confirm `MIDI channel` matches your controller (`Omni` accepts all channels).
-- **Stuck note after stopping a sequencer:** Send MIDI Stop (`0xFC`), CC 123 (All Notes Off), or CC 120 (All Sound Off). If using CV Gate, ensure the gate cable returns below `1.0 V`.
+- **Stuck note after stopping a sequencer:** For MIDI notes, send MIDI Stop (`0xFC`), CC 123 (All Notes Off), or CC 120 (All Sound Off). When using `Gate CV`, CC 123 and Stop intentionally leave a CV-held note sounding; send CC 120 (All Sound Off) or System Reset (`0xFF`) for immediate silence, or ensure the gate cable returns below `1.0 V`.
 - **Pitch is an octave off on CV:** Adjust `Routing / 0V Note` (default MIDI 48 = C3 / 130.81 Hz; set to `60` for C4 = 261.63 Hz).
 
 For building from source, running tests, and generating all 28 converted browser presets, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).

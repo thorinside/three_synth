@@ -1547,6 +1547,296 @@ static void testHeldNoteEngineSwitchSustainAndDecay(const _NT_factory* factory,
     }
 }
 
+static void testSoftVsHardPanicWithCvGateAndMidi(const _NT_factory* factory,
+                                                 const _NT_algorithmMemoryPtrs& ptrs,
+                                                 const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const float sr = 48000.0f;
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    // 1. With Gate CV assigned and held high, CC 123, MIDI Stop (0xFC), and MIDI channel change
+    //    leave the note sounding in ALL THREE engines, with no envelope retrigger, and remove bend.
+    for (int eng = 0; eng < kNumEngines; ++eng) {
+        for (int ev = 0; ev < 3; ++ev) {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureCleanSinePatch(factory, alg, vals, eng, 0);
+            vals[kParamPitchCv] = 1;
+            vals[kParamGateCv] = 2;
+            vals[kParamZeroVoltNote] = 48;
+            vals[kParamBendRange] = 2;
+            vals[kParamVSustain] = 50;
+            vals[kParamVDecay] = 150;
+            vals[kParamHE2Sustain] = 50;
+            vals[kParamHE2Decay] = 150;
+            vals[kParamSSustain] = 50;
+            vals[kParamSDecay] = 150;
+            factory->parameterChanged(alg, kParamZeroVoltNote);
+            factory->parameterChanged(alg, kParamBendRange);
+            factory->parameterChanged(alg, kParamVSustain);
+            factory->parameterChanged(alg, kParamVDecay);
+            factory->parameterChanged(alg, kParamHE2Sustain);
+            factory->parameterChanged(alg, kParamHE2Decay);
+            factory->parameterChanged(alg, kParamSSustain);
+            factory->parameterChanged(alg, kParamSDecay);
+
+            // Hold CV Gate = 5 V, Pitch CV = 1 V (MIDI 60 = 261.63 Hz) for 500 ms until settled
+            float sustainPeak = 0.0f;
+            for (int b = 0; b < 1000; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f) {
+                    bus[busIdx(0, nf, f)] = 1.0f;
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 800) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const float v = fabsf(bus[busIdx(12, nf, f)]);
+                        if (v > sustainPeak)
+                            sustainPeak = v;
+                    }
+                }
+            }
+            assert(sustainPeak > 0.3f);
+
+            // Add active MIDI state (held note, sustain, pitch bend +2 st -> 293.66 Hz, CC 1)
+            factory->midiMessage(alg, 0xB0, 64, 127);
+            factory->midiMessage(alg, 0x90, 72, 90);
+            factory->midiMessage(alg, 0xB0, 1, 127);
+            factory->midiMessage(alg, 0xE0, 0x7F, 0x7F);
+            std::vector<float> bentCapture;
+            for (int b = 0; b < 200; ++b) { // 100 ms
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f) {
+                    bus[busIdx(0, nf, f)] = 1.0f;
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 100) {
+                    for (size_t f = 0; f < nf; ++f)
+                        bentCapture.push_back(bus[busIdx(12, nf, f)]);
+                }
+            }
+            const float bentFreq = measureDominantFreq(bentCapture, 0, bentCapture.size(), sr);
+            assert(fabsf(bentFreq - 293.66f) / 293.66f < 0.01f);
+
+            // Trigger soft-panic event while Gate CV remains held at 5 V
+            if (ev == 0) {
+                factory->midiMessage(alg, 0xB0, 123, 0);
+            } else if (ev == 1) {
+                factory->midiRealtime(alg, 0xFC);
+            } else {
+                vals[kParamMidiChannel] = 2;
+                factory->parameterChanged(alg, kParamMidiChannel);
+            }
+
+            // Render 2 s (4000 blocks): check no retrigger spike and note keeps sounding at 261.63 Hz
+            float maxPostPeak = 0.0f;
+            float latePeak = 0.0f;
+            std::vector<float> postCapture;
+            for (int b = 0; b < 4000; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f) {
+                    bus[busIdx(0, nf, f)] = 1.0f;
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = bus[busIdx(12, nf, f)];
+                    const float av = fabsf(v);
+                    if (av > maxPostPeak)
+                        maxPostPeak = av;
+                    if (b >= 3800) {
+                        if (av > latePeak)
+                            latePeak = av;
+                        postCapture.push_back(v);
+                    }
+                }
+            }
+            assert(latePeak > sustainPeak * 0.85f);
+            assert(maxPostPeak < sustainPeak * 1.15f); // no envelope retrigger
+            const float postFreq = measureDominantFreq(postCapture, 0, postCapture.size(), sr);
+            assert(fabsf(postFreq - 261.63f) / 261.63f < 0.005f);
+        }
+    }
+
+    // 2. With Gate CV held and Pitch CV = None, soft panic keeps latched MIDI pitch (no jump)
+    {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureCleanSinePatch(factory, alg, vals, kEngineHalyard, 0);
+        vals[kParamPitchCv] = 0;
+        vals[kParamGateCv] = 2;
+        vals[kParamZeroVoltNote] = 48;
+        factory->parameterChanged(alg, kParamZeroVoltNote);
+
+        factory->midiMessage(alg, 0x90, 72, 100); // 523.25 Hz
+        for (int b = 0; b < 400; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f)
+                bus[busIdx(1, nf, f)] = 5.0f;
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+
+        factory->midiRealtime(alg, 0xFC);
+        std::vector<float> capture;
+        for (int b = 0; b < 600; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f)
+                bus[busIdx(1, nf, f)] = 5.0f;
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 400) {
+                for (size_t f = 0; f < nf; ++f)
+                    capture.push_back(bus[busIdx(12, nf, f)]);
+            }
+        }
+        const float latchedFreq = measureDominantFreq(capture, 0, capture.size(), sr);
+        assert(fabsf(latchedFreq - 523.25f) / 523.25f < 0.005f);
+    }
+
+    // 3. With Gate CV = None, CC 123, MIDI Stop (0xFC), and MIDI channel change release MIDI notes
+    for (int ev = 0; ev < 3; ++ev) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        configureCleanSinePatch(factory, alg, vals, kEngineHalyard, 0);
+        vals[kParamHE2Release] = 0; // fast release
+        factory->parameterChanged(alg, kParamHE2Release);
+
+        factory->midiMessage(alg, 0xB0, 64, 127);
+        factory->midiMessage(alg, 0x90, 60, 100);
+        float heldPeak = 0.0f;
+        for (int b = 0; b < 200; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 100) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > heldPeak)
+                        heldPeak = v;
+                }
+            }
+        }
+        assert(heldPeak > 0.3f);
+
+        if (ev == 0) {
+            factory->midiMessage(alg, 0xB0, 123, 0);
+        } else if (ev == 1) {
+            factory->midiRealtime(alg, 0xFC);
+        } else {
+            vals[kParamMidiChannel] = 3;
+            factory->parameterChanged(alg, kParamMidiChannel);
+        }
+
+        float afterPeak = 0.0f;
+        for (int b = 0; b < 400; ++b) { // 200 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 360) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > afterPeak)
+                        afterPeak = v;
+                }
+            }
+        }
+        assert(afterPeak < 1.0e-3f);
+    }
+
+    // 4. Hard panics (CC 120 and System Reset 0xFF) silence voice + FX immediately and require fresh CV gate
+    for (int hp = 0; hp < 2; ++hp) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        auto setP = [&](int p, int16_t v) {
+            vals[static_cast<size_t>(p)] = v;
+            factory->parameterChanged(alg, p);
+        };
+        setP(kParamEngine, kEngineHalyard);
+        setP(kParamOutputLMode, 1);
+        setP(kParamOutputRMode, 1);
+        setP(kParamPitchCv, 1);
+        setP(kParamGateCv, 2);
+        setP(kParamHDelayTime, 120);
+        setP(kParamHDelayFb, 80);
+        setP(kParamHDelayMix, 80);
+        setP(kParamHRevDecay, 900);
+        setP(kParamHRevMix, 80);
+        setP(kParamHE2Release, kLogParamMax); // long release proves fast anti-click fade + FX clear
+
+        // Hold Gate CV = 5 V for 300 ms to build dry voice + delay + reverb
+        float activePeak = 0.0f;
+        for (int b = 0; b < 600; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 1.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 500) {
+                for (size_t f = 0; f < nf; ++f) {
+                    const float v = fabsf(bus[busIdx(12, nf, f)]);
+                    if (v > activePeak)
+                        activePeak = v;
+                }
+            }
+        }
+        assert(activePeak > 0.3f);
+
+        if (hp == 0)
+            factory->midiMessage(alg, 0xB0, 120, 0);
+        else
+            factory->midiRealtime(alg, 0xFF);
+
+        // Must silence rapidly (~100 ms) and stay silent even while Gate CV stays 5 V
+        float silencedPeak = 0.0f;
+        for (int b = 0; b < 400; ++b) { // 200 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 1.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            if (b >= 200) { // 100..200 ms after hard panic
+                for (size_t f = 0; f < nf; ++f) {
+                    const float l = fabsf(bus[busIdx(12, nf, f)]);
+                    const float r = fabsf(bus[busIdx(13, nf, f)]);
+                    const float m = l > r ? l : r;
+                    if (m > silencedPeak)
+                        silencedPeak = m;
+                }
+            }
+        }
+        assert(silencedPeak < 1.0e-3f);
+
+        // Drop Gate CV below 1.0 V, then rise above 1.5 V -> plays again cleanly
+        for (int b = 0; b < 20; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f)
+                bus[busIdx(0, nf, f)] = 1.0f;
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+        float resumedPeak = 0.0f;
+        for (int b = 0; b < 100; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(0, nf, f)] = 1.0f;
+                bus[busIdx(1, nf, f)] = 5.0f;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f) {
+                const float v = fabsf(bus[busIdx(12, nf, f)]);
+                if (v > resumedPeak)
+                    resumedPeak = v;
+            }
+        }
+        assert(resumedPeak > 0.3f);
+    }
+}
+
 static void testSustainPedalReleaseTailsAndLatch(const _NT_factory* factory,
                                                  const _NT_algorithmMemoryPtrs& ptrs,
                                                  const _NT_algorithmRequirements& req) {
@@ -1981,7 +2271,7 @@ int main() {
         vals[kParamOutputRMode] = 0;
     }
 
-    // Auto CV/Gate test + Panic via realtime 0xFC
+    // Auto CV/Gate test + Hard panic via realtime System Reset (0xFF)
     {
         vals[kParamPitchCv] = 1;
         vals[kParamGateCv] = 2;
@@ -2007,24 +2297,24 @@ int main() {
         }
         assert(cvPeak > 0.2f);
 
-        // MIDI Stop (0xFC) hushes voice cleanly even while Gate CV remains 5V
-        factory->midiRealtime(alg, 0xFC);
-        float afterStopPeak = 0.0f;
-        for (int b = 0; b < 2000; ++b) {
+        // System Reset (0xFF) hard-silences voice cleanly even while Gate CV remains 5V
+        factory->midiRealtime(alg, 0xFF);
+        float afterResetPeak = 0.0f;
+        for (int b = 0; b < 400; ++b) {
             memset(bus.data(), 0, bus.size() * sizeof(float));
             for (size_t f = 0; f < nf; ++f) {
                 bus[busIdx(1, nf, f)] = 5.0f; // still high
             }
             factory->step(alg, bus.data(), static_cast<int>(nf / 4));
-            if (b >= 1980) {
+            if (b >= 360) {
                 for (size_t f = 0; f < nf; ++f) {
                     const float v = fabsf(bus[busIdx(12, nf, f)]);
-                    if (v > afterStopPeak)
-                        afterStopPeak = v;
+                    if (v > afterResetPeak)
+                        afterResetPeak = v;
                 }
             }
         }
-        assert(afterStopPeak < 0.01f);
+        assert(afterResetPeak < 0.01f);
 
         // Disconnect CV buses back to MIDI mode
         vals[kParamPitchCv] = 0;
@@ -2080,6 +2370,7 @@ int main() {
     testEngineSwitchClickSafety(factory, ptrs, req);
     testEngineSwitchDelayTailScaling(factory, ptrs, req);
     testHeldNoteEngineSwitchSustainAndDecay(factory, ptrs, req);
+    testSoftVsHardPanicWithCvGateAndMidi(factory, ptrs, req);
     testSustainPedalReleaseTailsAndLatch(factory, ptrs, req);
 
     free(dram);
