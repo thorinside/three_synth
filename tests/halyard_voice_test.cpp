@@ -491,6 +491,183 @@ static void testSyncOnActivateSustainAndDecay() {
     assert(fabsf(voice.env2Value() - (0.65f * 0.775f)) < 1.0e-4f);
 }
 
+static void testLateAccentWithinOnsetWindow() {
+    const float rates[] = { 32000.0f, 48000.0f, 96000.0f };
+    for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+        const float sr = rates[r];
+        const float maxAllowedEnvStep = 1.0f / (0.001f * sr) + 1.0e-4f;
+
+        auto runAccentDelay = [&](float attSec, float decSec, float accentAmt, bool legato,
+                                  float glideSec, int accentDelaySamples,
+                                  float& outE1Peak, float& outE2Peak,
+                                  float& outE1Sus, float& outE2Sus,
+                                  float& outMaxE1Step, float& outMaxE2Step) {
+            HalyardVoice voice;
+            HalyardParams p;
+            p.e1AttackSec = attSec;
+            p.e1DecaySec = decSec;
+            p.e1Sustain = 0.30f;
+            p.e2AttackSec = attSec;
+            p.e2DecaySec = decSec;
+            p.e2Sustain = 0.70f;
+            p.accentAmt = accentAmt;
+            p.legato = legato;
+            p.glideSec = glideSec;
+            voice.reset(sr);
+            voice.setParams(p);
+
+            NoteControl nc = {};
+            nc.midiPitch = 60.0f;
+            nc.gate = true;
+            nc.retrigger = true;
+            outE1Peak = 0.0f;
+            outE2Peak = 0.0f;
+            outMaxE1Step = 0.0f;
+            outMaxE2Step = 0.0f;
+            float prevE1 = 0.0f;
+            float prevE2 = 0.0f;
+            const int totalSamples = static_cast<int>(0.6f * sr + 0.5f);
+            for (int i = 0; i < totalSamples; ++i) {
+                const bool accOn = (accentDelaySamples >= 0 && i >= accentDelaySamples);
+                nc.accent = accOn ? 1.0f : 0.0f;
+                nc.accentFlag = accOn;
+                HalyardVoiceOutput o;
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+                const float e1 = voice.env1Value();
+                const float e2 = voice.env2Value();
+                if (e1 > outE1Peak)
+                    outE1Peak = e1;
+                if (e2 > outE2Peak)
+                    outE2Peak = e2;
+                const float d1 = fabsf(e1 - prevE1);
+                const float d2 = fabsf(e2 - prevE2);
+                if (d1 > outMaxE1Step)
+                    outMaxE1Step = d1;
+                if (d2 > outMaxE2Step)
+                    outMaxE2Step = d2;
+                prevE1 = e1;
+                prevE2 = e2;
+            }
+            outE1Sus = voice.env1Value();
+            outE2Sus = voice.env2Value();
+        };
+
+        // 1. Default 3 ms attack AND minimum 1 ms attack, Legato On & Off, Glide 0 & 90 ms
+        const float attacks[] = { 0.003f, 0.001f };
+        const int delays[] = {
+            0,
+            1,
+            static_cast<int>(0.0005f * sr + 0.5f), // 0.5 ms (24 samples at 48 kHz)
+            static_cast<int>(0.0020f * sr + 0.5f), // 2.0 ms (already in decay for 1 ms attack!)
+        };
+        for (size_t a = 0; a < 2; ++a) {
+            for (int leg = 0; leg < 2; ++leg) {
+                const float glide = (leg == 0) ? 0.090f : 0.0f;
+                for (size_t d = 0; d < sizeof(delays) / sizeof(delays[0]); ++d) {
+                    float e1Pk, e2Pk, e1Sus, e2Sus, d1Max, d2Max;
+                    runAccentDelay(attacks[a], 0.06f, 0.5f, leg != 0, glide, delays[d],
+                                   e1Pk, e2Pk, e1Sus, e2Sus, d1Max, d2Max);
+                    assert(e1Pk >= 0.99f && e2Pk >= 0.99f);
+                    assert(fabsf(e1Sus - 0.30f) < 0.005f);
+                    assert(fabsf(e2Sus - 0.70f) < 0.005f);
+                    assert(d1Max <= maxAllowedEnvStep);
+                    assert(d2Max <= maxAllowedEnvStep);
+                }
+            }
+        }
+
+        // 2. Accent arriving AFTER the 3 ms window (4.0 ms) does NOT re-accent
+        {
+            const int late4ms = static_cast<int>(0.004f * sr + 0.5f);
+            float e1Pk, e2Pk, e1Sus, e2Sus, d1Max, d2Max;
+            runAccentDelay(0.003f, 0.06f, 0.5f, true, 0.0f, late4ms,
+                           e1Pk, e2Pk, e1Sus, e2Sus, d1Max, d2Max);
+            assert(fabsf(e1Pk - 0.80f) < 0.01f);
+            assert(fabsf(e2Pk - 0.775f) < 0.01f);
+            assert(fabsf(e1Sus - 0.30f * 0.80f) < 0.005f);
+            assert(fabsf(e2Sus - 0.70f * 0.775f) < 0.005f);
+        }
+
+        // 3. Tied note (legatoChange) arriving 1 ms in with accentFlag=true does NOT re-accent
+        {
+            HalyardVoice voice;
+            HalyardParams p;
+            p.e1AttackSec = 0.003f;
+            p.e1DecaySec = 0.06f;
+            p.e1Sustain = 0.30f;
+            p.e2AttackSec = 0.003f;
+            p.e2DecaySec = 0.06f;
+            p.e2Sustain = 0.70f;
+            p.accentAmt = 0.5f;
+            p.legato = true;
+            voice.reset(sr);
+            voice.setParams(p);
+
+            NoteControl nc = {};
+            nc.midiPitch = 60.0f;
+            nc.gate = true;
+            nc.retrigger = true;
+            nc.accent = 0.0f;
+            nc.accentFlag = false;
+            const int tieSample = static_cast<int>(0.001f * sr + 0.5f);
+            float e1Pk = 0.0f, e2Pk = 0.0f;
+            const int totalSamples = static_cast<int>(0.6f * sr + 0.5f);
+            for (int i = 0; i < totalSamples; ++i) {
+                if (i == tieSample) {
+                    nc.midiPitch = 67.0f;
+                    nc.legatoChange = true;
+                    nc.accent = 1.0f;
+                    nc.accentFlag = true;
+                } else {
+                    nc.legatoChange = false;
+                }
+                HalyardVoiceOutput o;
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+                if (voice.env1Value() > e1Pk)
+                    e1Pk = voice.env1Value();
+                if (voice.env2Value() > e2Pk)
+                    e2Pk = voice.env2Value();
+            }
+            assert(fabsf(e1Pk - 0.80f) < 0.01f);
+            assert(fabsf(e2Pk - 0.775f) < 0.01f);
+            assert(fabsf(voice.env1Value() - 0.30f * 0.80f) < 0.005f);
+            assert(fabsf(voice.env2Value() - 0.70f * 0.775f) < 0.005f);
+        }
+
+        // 4. With H: Accent = 0%, late accent in decay must NOT spuriously re-attack
+        {
+            HalyardVoice voice;
+            HalyardParams p;
+            p.e2AttackSec = 0.001f;
+            p.e2DecaySec = 0.015f;
+            p.e2Sustain = 0.0f;
+            p.accentAmt = 0.0f;
+            voice.reset(sr);
+            voice.setParams(p);
+
+            NoteControl nc = {};
+            nc.midiPitch = 60.0f;
+            nc.gate = true;
+            nc.retrigger = true;
+            const int accSample = static_cast<int>(0.002f * sr + 0.5f);
+            const int attSamples = static_cast<int>(0.001f * sr + 0.5f);
+            float prevE2 = 0.0f;
+            for (int i = 0; i < accSample + attSamples * 2; ++i) {
+                nc.accent = (i >= accSample) ? 1.0f : 0.0f;
+                nc.accentFlag = (i >= accSample);
+                HalyardVoiceOutput o;
+                voice.processSample(nc, o);
+                nc.retrigger = false;
+                if (i > attSamples + 2)
+                    assert(voice.env2Value() <= prevE2 + 1.0e-6f);
+                prevE2 = voice.env2Value();
+            }
+        }
+    }
+}
+
 int main() {
     testRingNormalizationAndBellFoundry();
     testFourFilterModesAndMaxQStability();
@@ -499,6 +676,7 @@ int main() {
     testHeldGateGlideAndPitchBend();
     testDetachedLateAndSettlingPitchCv();
     testSyncOnActivateSustainAndDecay();
+    testLateAccentWithinOnsetWindow();
     puts("halyard_voice_test: all tests passed");
     return 0;
 }

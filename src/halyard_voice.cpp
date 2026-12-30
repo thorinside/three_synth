@@ -81,6 +81,7 @@ HalyardEnv::HalyardEnv()
       peak(1.0f),
       sustainTarget(0.0f),
       attackStep(0.01f),
+      attackSamplesRemaining(0),
       decayCoeff(0.001f),
       releaseCoeff(0.001f) {}
 
@@ -90,6 +91,7 @@ void HalyardEnv::reset() {
     peak = 1.0f;
     sustainTarget = 0.0f;
     attackStep = 0.01f;
+    attackSamplesRemaining = 0;
     decayCoeff = 0.001f;
     releaseCoeff = 0.001f;
 }
@@ -99,8 +101,36 @@ void HalyardEnv::noteOn(float peakVal, float attSec, float decSec, float susNorm
     peak = clampf(peakVal, 0.0f, 1.0f);
     sustainTarget = clampf(susNorm, 0.0f, 1.0f) * peak;
     const float attSamples = clampf(attSec, 0.001f, 5.0f) * sr;
-    attackStep = (peak - value) / (attSamples > 1.0f ? attSamples : 1.0f);
+    const float safeSamples = (attSamples > 1.0f) ? attSamples : 1.0f;
+    attackStep = (peak - value) / safeSamples;
+    attackSamplesRemaining = static_cast<int>(safeSamples + 0.5f);
     decayCoeff = tauToCoeff(clampf(decSec, 0.01f, 8.0f) / 3.0f, sr);
+    stage = kAttack;
+}
+
+void HalyardEnv::applyLateAccent(float newPeakVal, float susNorm, float sr) {
+    if (stage != kAttack && stage != kDecay)
+        return;
+    const float clampedPeak = clampf(newPeakVal, 0.0f, 1.0f);
+    if (clampedPeak <= peak + 1.0e-6f)
+        return;
+    peak = clampedPeak;
+    sustainTarget = clampf(susNorm, 0.0f, 1.0f) * peak;
+    if (value >= peak - 1.0e-6f) {
+        value = peak;
+        attackSamplesRemaining = 0;
+        stage = kDecay;
+        return;
+    }
+    // Ramp smoothly to the full accented peak over the remaining attack duration,
+    // floored at 1 ms so late accents arriving near attack end or in decay never click.
+    const float minRampSamples = (0.001f * sr > 1.0f) ? (0.001f * sr) : 1.0f;
+    const float remaining = (stage == kAttack && attackSamplesRemaining > 0)
+        ? static_cast<float>(attackSamplesRemaining)
+        : 0.0f;
+    const float rampSamples = (remaining > minRampSamples) ? remaining : minRampSamples;
+    attackStep = (peak - value) / rampSamples;
+    attackSamplesRemaining = static_cast<int>(rampSamples + 0.5f);
     stage = kAttack;
 }
 
@@ -108,6 +138,7 @@ void HalyardEnv::syncHeld(float peakVal, float decSec, float susNorm, float floo
     peak = clampf(peakVal, 0.0f, 1.0f);
     sustainTarget = clampf(susNorm, 0.0f, 1.0f) * peak;
     value = clampf(sustainTarget, floorVal, 1.0f);
+    attackSamplesRemaining = 0;
     decayCoeff = tauToCoeff(clampf(decSec, 0.01f, 8.0f) / 3.0f, sr);
     stage = kDecay;
 }
@@ -115,11 +146,13 @@ void HalyardEnv::syncHeld(float peakVal, float decSec, float susNorm, float floo
 void HalyardEnv::noteOff(float relSec, float sr) {
     if (stage == kIdle || stage == kRelease || stage == kFastRelease)
         return;
+    attackSamplesRemaining = 0;
     releaseCoeff = tauToCoeff(clampf(relSec, 0.01f, 8.0f) / 3.0f, sr);
     stage = kRelease;
 }
 
 void HalyardEnv::fastRelease(float sr) {
+    attackSamplesRemaining = 0;
     releaseCoeff = tauToCoeff(0.005f, sr);
     stage = kFastRelease;
 }
@@ -128,9 +161,12 @@ float HalyardEnv::process() {
     switch (stage) {
     case kAttack:
         value += attackStep;
+        if (attackSamplesRemaining > 0)
+            --attackSamplesRemaining;
         if ((attackStep >= 0.0f && value >= peak)
             || (attackStep < 0.0f && value <= peak)) {
             value = peak;
+            attackSamplesRemaining = 0;
             stage = kDecay;
         }
         break;
@@ -171,6 +207,7 @@ HalyardVoice::HalyardVoice()
       pitchGlideActive_(false),
       onsetWindowSamples_(144),
       onsetSamplesRemaining_(0),
+      noteAccented_(false),
       rndValue_(0.0f),
       accValue_(0.0f),
       gateValue_(0.0f),
@@ -209,6 +246,7 @@ void HalyardVoice::reset(float sampleRate) {
     pitchTargetCents_ = -1200.0f;
     pitchGlideActive_ = false;
     onsetSamplesRemaining_ = 0;
+    noteAccented_ = false;
     rndValue_ = 0.0f;
     accValue_ = 0.0f;
     gateValue_ = 0.0f;
@@ -268,6 +306,7 @@ void HalyardVoice::hardSilence() {
     gateValue_ = 0.0f;
     prevGate_ = false;
     onsetSamplesRemaining_ = 0;
+    noteAccented_ = false;
 }
 
 void HalyardVoice::syncOnActivate(const NoteControl& nc) {
@@ -301,6 +340,7 @@ void HalyardVoice::syncOnActivate(const NoteControl& nc) {
     pitchTargetCents_ = pitchCents_;
     pitchGlideActive_ = false;
     onsetSamplesRemaining_ = 0;
+    noteAccented_ = nc.accentFlag;
     accValue_ = clampf(nc.accent, 0.0f, 1.0f);
     modSmooth_ = nc.modCv;
     gateValue_ = nc.gate ? 1.0f : 0.0f;
@@ -410,6 +450,8 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
         rndValue_ = rng_.nextBipolar();
         accValue_ = clampf(nc.accent, 0.0f, 1.0f);
         gateValue_ = 1.0f;
+        noteAccented_ = nc.accentFlag;
+        onsetSamplesRemaining_ = onsetWindowSamples_;
 
         const float accHit = nc.accentFlag ? 1.0f : 0.0f;
         const float accAmt = clampf(params_.accentAmt, 0.0f, 1.0f);
@@ -425,32 +467,40 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
         if (params_.legato || glideSec <= 0.0005f) {
             pitchCents_ = pitchTargetCents_;
             pitchGlideActive_ = false;
-            onsetSamplesRemaining_ = params_.legato ? onsetWindowSamples_ : 0;
         } else {
             pitchGlideActive_ = true;
-            onsetSamplesRemaining_ = 0;
         }
     } else if (nc.gate) {
         gateValue_ = 1.0f;
         pitchTargetCents_ = newTargetCents;
+        bool inOnsetWindow = false;
+        if (nc.legatoChange) {
+            onsetSamplesRemaining_ = 0;
+        } else if (onsetSamplesRemaining_ > 0) {
+            --onsetSamplesRemaining_;
+            inOnsetWindow = true;
+        }
+
+        if (inOnsetWindow && !noteAccented_ && nc.accentFlag) {
+            noteAccented_ = true;
+            env1_.applyLateAccent(1.0f, params_.e1Sustain, sampleRate_);
+            env2_.applyLateAccent(1.0f, params_.e2Sustain, sampleRate_);
+        }
+
         if (glideSec <= 0.0005f) {
             pitchCents_ = pitchTargetCents_;
             pitchGlideActive_ = false;
-            onsetSamplesRemaining_ = 0;
         } else if (nc.legatoChange) {
-            onsetSamplesRemaining_ = 0;
             pitchGlideActive_ = true;
-        } else if (onsetSamplesRemaining_ > 0 && params_.legato) {
-            --onsetSamplesRemaining_;
+        } else if (inOnsetWindow && params_.legato) {
             pitchCents_ = pitchTargetCents_;
             pitchGlideActive_ = false;
-        } else {
-            onsetSamplesRemaining_ = 0;
-            if (fabsf(pitchTargetCents_ - pitchCents_) > 1.0e-3f)
-                pitchGlideActive_ = true;
+        } else if (fabsf(pitchTargetCents_ - pitchCents_) > 1.0e-3f) {
+            pitchGlideActive_ = true;
         }
     } else if (prevGate_) {
         onsetSamplesRemaining_ = 0;
+        noteAccented_ = false;
         gateValue_ = 0.0f;
         env1_.noteOff(params_.e1ReleaseSec, sampleRate_);
         env2_.noteOff(params_.e2ReleaseSec, sampleRate_);

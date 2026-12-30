@@ -2538,6 +2538,359 @@ static void testDetachedCvLateSettlingAndNoisyPitch(const _NT_factory* factory,
     }
 }
 
+static void testLateAndSettlingAccentCvAllEngines(const _NT_factory* factory,
+                                                  const _NT_algorithmMemoryPtrs& ptrs,
+                                                  const _NT_algorithmRequirements& req) {
+    struct AccentMetrics {
+        float rms100ms;
+        float sustainRms;
+        float maxStep;
+    };
+
+    auto runCvAccentCase = [&](uint32_t sampleRateU32, int engine, bool minAttack,
+                               bool halyardLegato, int16_t halyardGlideMs,
+                               int16_t halyardAccentPct, bool cleanSine,
+                               float gateHighVolts, float accentHighVolts,
+                               int accentDelaySamples, float rcTauSec) -> AccentMetrics {
+        testSetSampleRate(sampleRateU32);
+        const float sr = static_cast<float>(sampleRateU32);
+        const size_t nf = 24;
+        std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        auto setP = [&](int p, int16_t v) {
+            vals[static_cast<size_t>(p)] = v;
+            factory->parameterChanged(alg, p);
+        };
+
+        if (cleanSine) {
+            configureCleanSinePatch(factory, alg, vals, engine, halyardGlideMs);
+            if (engine == kEngineHalyard) {
+                setP(kParamHE2Sustain, 100);
+                setP(kParamHAccent, halyardAccentPct);
+            }
+        } else {
+            setP(kParamEngine, static_cast<int16_t>(engine));
+            setP(kParamOutputLMode, 1);
+            setP(kParamOutputRMode, 1);
+            for (int s = 0; s < 8; ++s) {
+                setP(kParamVR1Src + s * 3, 0);
+                setP(kParamHR1Src + s * 3, 0);
+                setP(kParamSR1Src + s * 3, 0);
+            }
+            if (engine == kEngineHalyard) {
+                setP(kParamHGlide, halyardGlideMs);
+                setP(kParamHLegato, halyardLegato ? 1 : 0);
+                setP(kParamHAccent, halyardAccentPct);
+                if (minAttack) {
+                    setP(kParamHE1Attack, 0); // 1 ms minimum attack
+                    setP(kParamHE2Attack, 0); // 1 ms minimum attack
+                }
+            }
+        }
+
+        if (cleanSine && engine == kEngineHalyard) {
+            setP(kParamHLegato, halyardLegato ? 1 : 0);
+            if (minAttack) {
+                setP(kParamHE1Attack, 0);
+                setP(kParamHE2Attack, 0);
+            }
+        }
+
+        setP(kParamGateCv, 2);
+        setP(kParamAccentCv, 3);
+
+        // Settle initial idle state for 20 ms
+        const int idleBlocks = static_cast<int>((0.02f * sr) / static_cast<float>(nf) + 0.5f);
+        for (int b = 0; b < idleBlocks; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+        }
+
+        const float rcCoeff = (rcTauSec > 0.0f)
+            ? (1.0f - expf(-1.0f / (rcTauSec * sr)))
+            : 1.0f;
+        float filtGate = 0.0f;
+        float filtAcc = 0.0f;
+
+        const int totalSamples = static_cast<int>(0.85f * sr + 0.5f);
+        const int totalBlocks = (totalSamples + static_cast<int>(nf) - 1) / static_cast<int>(nf);
+        const int rmsEndSample = static_cast<int>(0.10f * sr + 0.5f);
+        const int susStartSample = static_cast<int>(0.65f * sr + 0.5f);
+        const int susEndSample = static_cast<int>(0.80f * sr + 0.5f);
+
+        double sumSq100 = 0.0;
+        int count100 = 0;
+        double sumSqSus = 0.0;
+        int countSus = 0;
+        float prevL = 0.0f;
+        float maxStep = 0.0f;
+
+        int sampleIdx = 0;
+        for (int b = 0; b < totalBlocks; ++b) {
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                const float rawGate = gateHighVolts;
+                const float rawAcc = (accentDelaySamples >= 0 && sampleIdx >= accentDelaySamples)
+                    ? accentHighVolts
+                    : 0.0f;
+                filtGate += rcCoeff * (rawGate - filtGate);
+                filtAcc += rcCoeff * (rawAcc - filtAcc);
+                bus[busIdx(1, nf, f)] = filtGate;
+                bus[busIdx(2, nf, f)] = filtAcc;
+                ++sampleIdx;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            const int blockStart = b * static_cast<int>(nf);
+            for (size_t f = 0; f < nf; ++f) {
+                const int sIdx = blockStart + static_cast<int>(f);
+                const float l = bus[busIdx(12, nf, f)];
+                assert(isfinite(l));
+                if (sIdx > 0) {
+                    const float d = fabsf(l - prevL);
+                    if (d > maxStep)
+                        maxStep = d;
+                }
+                prevL = l;
+                if (sIdx < rmsEndSample) {
+                    sumSq100 += static_cast<double>(l) * static_cast<double>(l);
+                    ++count100;
+                }
+                if (sIdx >= susStartSample && sIdx < susEndSample) {
+                    sumSqSus += static_cast<double>(l) * static_cast<double>(l);
+                    ++countSus;
+                }
+            }
+        }
+
+        AccentMetrics m;
+        m.rms100ms = sqrtf(static_cast<float>(sumSq100 / static_cast<double>(count100)));
+        m.sustainRms = sqrtf(static_cast<float>(sumSqSus / static_cast<double>(countSus)));
+        m.maxStep = maxStep;
+        return m;
+    };
+
+    // 1. All three engines at 48 kHz: none, below-thresh (2.4V), aligned (0), 1 sample late,
+    //    24 samples late, and shared 50 us RC settle with both 5 V and 10 V gates.
+    for (int eng = 0; eng < kNumEngines; ++eng) {
+        const AccentMetrics none = runCvAccentCase(
+            48000u, eng, false, true, 0, 50, false, 5.0f, 0.0f, -1, 0.0f);
+        const AccentMetrics below = runCvAccentCase(
+            48000u, eng, false, true, 0, 50, false, 5.0f, 2.4f, 0, 0.0f);
+        const AccentMetrics aligned = runCvAccentCase(
+            48000u, eng, false, true, 0, 50, false, 5.0f, 5.0f, 0, 0.0f);
+        const AccentMetrics late1 = runCvAccentCase(
+            48000u, eng, false, true, 0, 50, false, 5.0f, 5.0f, 1, 0.0f);
+        const AccentMetrics late24 = runCvAccentCase(
+            48000u, eng, false, true, 0, 50, false, 5.0f, 5.0f, 24, 0.0f);
+        const AccentMetrics rc5v = runCvAccentCase(
+            48000u, eng, false, true, 0, 50, false, 5.0f, 5.0f, 0, 50.0e-6f);
+        const AccentMetrics rc10v = runCvAccentCase(
+            48000u, eng, false, true, 0, 50, false, 10.0f, 5.0f, 0, 50.0e-6f);
+
+        assert(none.rms100ms > 0.2f);
+        assert(aligned.rms100ms > none.rms100ms * 1.15f);
+        assert(fabsf(below.rms100ms - none.rms100ms) / none.rms100ms < 0.02f);
+        assert(fabsf(late1.rms100ms - aligned.rms100ms) / aligned.rms100ms < 0.02f);
+        assert(fabsf(late24.rms100ms - aligned.rms100ms) / aligned.rms100ms < 0.03f);
+        assert(fabsf(rc5v.rms100ms - aligned.rms100ms) / aligned.rms100ms < 0.03f);
+        assert(fabsf(rc10v.rms100ms - aligned.rms100ms) / aligned.rms100ms < 0.03f);
+    }
+
+    // 2. Halyard at 1 ms minimum attack: 0, 1, 24, and 96 samples (2 ms, already in decay)
+    {
+        const AccentMetrics none = runCvAccentCase(
+            48000u, kEngineHalyard, true, true, 0, 50, false, 5.0f, 0.0f, -1, 0.0f);
+        const AccentMetrics aligned = runCvAccentCase(
+            48000u, kEngineHalyard, true, true, 0, 50, false, 5.0f, 5.0f, 0, 0.0f);
+        const int delays[] = { 1, 24, 96 };
+        for (size_t d = 0; d < sizeof(delays) / sizeof(delays[0]); ++d) {
+            const AccentMetrics late = runCvAccentCase(
+                48000u, kEngineHalyard, true, true, 0, 50, false, 5.0f, 5.0f, delays[d], 0.0f);
+            assert(fabsf(late.rms100ms - aligned.rms100ms) / aligned.rms100ms < 0.04f);
+            assert(fabsf(late.sustainRms - aligned.sustainRms) / aligned.sustainRms < 0.02f);
+            assert(late.sustainRms > none.sustainRms * 1.15f);
+        }
+    }
+
+    // 3. Halyard click-safety check at 1 ms attack and 100% Accent depth (mid-attack, end-attack, decay)
+    {
+        const AccentMetrics alignedSine = runCvAccentCase(
+            48000u, kEngineHalyard, true, true, 0, 100, true, 5.0f, 5.0f, 0, 0.0f);
+        const int clickDelays[] = { 1, 24, 47, 96 };
+        for (size_t d = 0; d < sizeof(clickDelays) / sizeof(clickDelays[0]); ++d) {
+            const AccentMetrics lateSine = runCvAccentCase(
+                48000u, kEngineHalyard, true, true, 0, 100, true, 5.0f, 5.0f, clickDelays[d], 0.0f);
+            assert(fabsf(lateSine.sustainRms - alignedSine.sustainRms) / alignedSine.sustainRms < 0.02f);
+            // Smooth ramp must not exceed the aligned 1 ms accented attack step slope
+            assert(lateSine.maxStep <= alignedSine.maxStep * 1.25f + 0.02f);
+        }
+    }
+
+    // 4. Halyard sample-rate scaling (32 kHz, 48 kHz, 96 kHz): 2 ms accepts, 4 ms rejects
+    {
+        const uint32_t rates[] = { 32000u, 48000u, 96000u };
+        for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+            const uint32_t srU32 = rates[r];
+            const int d2ms = static_cast<int>(0.002f * static_cast<float>(srU32) + 0.5f);
+            const int d4ms = static_cast<int>(0.004f * static_cast<float>(srU32) + 0.5f);
+            const AccentMetrics none = runCvAccentCase(
+                srU32, kEngineHalyard, false, true, 0, 50, false, 5.0f, 0.0f, -1, 0.0f);
+            const AccentMetrics aligned = runCvAccentCase(
+                srU32, kEngineHalyard, false, true, 0, 50, false, 5.0f, 5.0f, 0, 0.0f);
+            const AccentMetrics late2ms = runCvAccentCase(
+                srU32, kEngineHalyard, false, true, 0, 50, false, 5.0f, 5.0f, d2ms, 0.0f);
+            const AccentMetrics late4ms = runCvAccentCase(
+                srU32, kEngineHalyard, false, true, 0, 50, false, 5.0f, 5.0f, d4ms, 0.0f);
+            assert(fabsf(late2ms.rms100ms - aligned.rms100ms) / aligned.rms100ms < 0.04f);
+            assert(fabsf(late2ms.sustainRms - aligned.sustainRms) / aligned.sustainRms < 0.02f);
+            assert(fabsf(late4ms.rms100ms - none.rms100ms) / none.rms100ms < 0.01f);
+            assert(fabsf(late4ms.sustainRms - none.sustainRms) / none.sustainRms < 0.01f);
+        }
+    }
+
+    // 5. Halyard works with H: Legato Off (with Glide = 0 and Glide = 90 ms)
+    {
+        const int16_t glides[] = { 0, 90 };
+        for (size_t g = 0; g < 2; ++g) {
+            const AccentMetrics aligned = runCvAccentCase(
+                48000u, kEngineHalyard, false, false, glides[g], 50, false, 5.0f, 5.0f, 0, 0.0f);
+            const AccentMetrics late24 = runCvAccentCase(
+                48000u, kEngineHalyard, false, false, glides[g], 50, false, 5.0f, 5.0f, 24, 0.0f);
+            const AccentMetrics rc5v = runCvAccentCase(
+                48000u, kEngineHalyard, false, false, glides[g], 50, false, 5.0f, 5.0f, 0, 50.0e-6f);
+            assert(fabsf(late24.rms100ms - aligned.rms100ms) / aligned.rms100ms < 0.03f);
+            assert(fabsf(rc5v.rms100ms - aligned.rms100ms) / aligned.rms100ms < 0.03f);
+        }
+    }
+
+    // 6. Halyard: accent change on a tied CV note or tied MIDI note does NOT re-accent
+    {
+        testSetSampleRate(48000u);
+        const size_t nf = 24;
+        std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+        // 6a. Tied CV note: hold Gate=5V, Pitch=0V for 50 ms unaccented, then step Pitch=1V & Accent=5V
+        {
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            auto setP = [&](int p, int16_t v) {
+                vals[static_cast<size_t>(p)] = v;
+                factory->parameterChanged(alg, p);
+            };
+            setP(kParamEngine, kEngineHalyard);
+            setP(kParamOutputLMode, 1);
+            setP(kParamOutputRMode, 1);
+            setP(kParamPitchCv, 1);
+            setP(kParamGateCv, 2);
+            setP(kParamAccentCv, 3);
+            setP(kParamHKeyTrack, 0); // isolate level from pitch change
+            for (int s = 0; s < 8; ++s)
+                setP(kParamHR1Src + s * 3, 0);
+
+            double sumSqUnaccRef = 0.0;
+            int cntRef = 0;
+            // First measure clean unaccented at Pitch=1V (no keytrack)
+            for (int b = 0; b < 1600; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                for (size_t f = 0; f < nf; ++f) {
+                    bus[busIdx(0, nf, f)] = 1.0f;
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                    bus[busIdx(2, nf, f)] = 0.0f;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 1300) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const double v = static_cast<double>(bus[busIdx(12, nf, f)]);
+                        sumSqUnaccRef += v * v;
+                        ++cntRef;
+                    }
+                }
+            }
+            const float unaccAt1V = sqrtf(static_cast<float>(sumSqUnaccRef / static_cast<double>(cntRef)));
+
+            // Reset fresh instance and do tied CV transition at 50 ms
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            setP(kParamEngine, kEngineHalyard);
+            setP(kParamOutputLMode, 1);
+            setP(kParamOutputRMode, 1);
+            setP(kParamPitchCv, 1);
+            setP(kParamGateCv, 2);
+            setP(kParamAccentCv, 3);
+            setP(kParamHKeyTrack, 0);
+            for (int s = 0; s < 8; ++s)
+                setP(kParamHR1Src + s * 3, 0);
+
+            double sumSqTied = 0.0;
+            int cntTied = 0;
+            for (int b = 0; b < 1600; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                const bool tiedStep = (b >= 100); // 50 ms
+                for (size_t f = 0; f < nf; ++f) {
+                    bus[busIdx(0, nf, f)] = tiedStep ? 1.0f : 0.0f;
+                    bus[busIdx(1, nf, f)] = 5.0f;
+                    bus[busIdx(2, nf, f)] = tiedStep ? 5.0f : 0.0f;
+                }
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 1300) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const double v = static_cast<double>(bus[busIdx(12, nf, f)]);
+                        sumSqTied += v * v;
+                        ++cntTied;
+                    }
+                }
+            }
+            const float tiedSus = sqrtf(static_cast<float>(sumSqTied / static_cast<double>(cntTied)));
+            assert(fabsf(tiedSus - unaccAt1V) / unaccAt1V < 0.02f);
+        }
+
+        // 6b. Tied MIDI note: unaccented MIDI 48 (vel 60), then overlapping accented MIDI 55 (vel 120)
+        //     just 1 ms later (inside 3 ms window!) with H: Legato = On must NOT re-accent
+        {
+            const AccentMetrics refSineUnacc = runCvAccentCase(
+                48000u, kEngineHalyard, false, true, 0, 50, true, 5.0f, 0.0f, -1, 0.0f);
+            std::vector<int16_t> vals;
+            _NT_algorithm* alg = nullptr;
+            initFreshPlugin(factory, ptrs, req, vals, alg);
+            configureCleanSinePatch(factory, alg, vals, kEngineHalyard, 0);
+            vals[kParamHE2Sustain] = 100;
+            vals[kParamHAccent] = 50;
+            vals[kParamHLegato] = 1;
+            factory->parameterChanged(alg, kParamHE2Sustain);
+            factory->parameterChanged(alg, kParamHAccent);
+            factory->parameterChanged(alg, kParamHLegato);
+
+            factory->midiMessage(alg, 0x90, 48, 60); // unaccented
+            for (int b = 0; b < 2; ++b) {            // 1 ms
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            }
+            factory->midiMessage(alg, 0x90, 55, 120); // overlapping accented legato note
+            double sumSqMidiTied = 0.0;
+            int cntMidiTied = 0;
+            for (int b = 0; b < 1600; ++b) {
+                memset(bus.data(), 0, bus.size() * sizeof(float));
+                factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+                if (b >= 1300) {
+                    for (size_t f = 0; f < nf; ++f) {
+                        const double v = static_cast<double>(bus[busIdx(12, nf, f)]);
+                        sumSqMidiTied += v * v;
+                        ++cntMidiTied;
+                    }
+                }
+            }
+            const float midiTiedSus = sqrtf(
+                static_cast<float>(sumSqMidiTied / static_cast<double>(cntMidiTied)));
+            assert(fabsf(midiTiedSus - refSineUnacc.sustainRms) / refSineUnacc.sustainRms < 0.02f);
+        }
+    }
+
+    testSetSampleRate(48000u);
+}
+
 int main() {
     assert(pluginEntry(kNT_selector_version, 0) == kNT_apiVersion13);
     assert(pluginEntry(kNT_selector_numFactories, 0) == 1);
@@ -2824,6 +3177,7 @@ int main() {
     testSoftVsHardPanicWithCvGateAndMidi(factory, ptrs, req);
     testSustainPedalReleaseTailsAndLatch(factory, ptrs, req);
     testDetachedCvLateSettlingAndNoisyPitch(factory, ptrs, req);
+    testLateAndSettlingAccentCvAllEngines(factory, ptrs, req);
 
     free(dram);
     free(sram);

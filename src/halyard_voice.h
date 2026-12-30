@@ -95,6 +95,7 @@ struct HalyardEnv {
     float peak;
     float sustainTarget;
     float attackStep;
+    int attackSamplesRemaining;
     float decayCoeff;
     float releaseCoeff;
 
@@ -102,6 +103,7 @@ struct HalyardEnv {
 
     void reset();
     void noteOn(float peakVal, float attSec, float decSec, float susNorm, float sr);
+    void applyLateAccent(float newPeakVal, float susNorm, float sr);
     void syncHeld(float peakVal, float decSec, float susNorm, float floorVal, float sr);
     void noteOff(float relSec, float sr);
     void fastRelease(float sr);
@@ -166,6 +168,7 @@ private:
     bool pitchGlideActive_;
     int onsetWindowSamples_;
     int onsetSamplesRemaining_;
+    bool noteAccented_;
 
     float rndValue_;
     float accValue_;
