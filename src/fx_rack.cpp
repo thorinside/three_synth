@@ -184,6 +184,13 @@ void FxRack::setSettings(const FxSettings& settings) {
 
 void FxRack::processSample(float dryL, float dryR, float delayModSec,
                            float& outL, float& outR) {
+    const float monoDry = 0.5f * (dryL + dryR);
+    delaySendSmooth_ += paramSmoothCoeff_ * (delaySendTarget_ - delaySendSmooth_);
+    processSampleWithSend(dryL, dryR, monoDry * delaySendSmooth_, delayModSec, outL, outR);
+}
+
+void FxRack::processSampleWithSend(float dryL, float dryR, float delaySendSignal,
+                                   float delayModSec, float& outL, float& outR) {
     if (dram_ == nullptr) {
         outL = dryL;
         outR = dryR;
@@ -194,7 +201,6 @@ void FxRack::processSample(float dryL, float dryR, float delayModSec,
     delayTimeSmoothSamples_ += delayTimeSmoothCoeff_
         * (delayTimeTargetSamples_ - delayTimeSmoothSamples_);
     delayFbSmooth_ += paramSmoothCoeff_ * (delayFbTarget_ - delayFbSmooth_);
-    delaySendSmooth_ += paramSmoothCoeff_ * (delaySendTarget_ - delaySendSmooth_);
     delayReturnSmooth_ += paramSmoothCoeff_ * (delayReturnTarget_ - delayReturnSmooth_);
     delayToReverbSmooth_ += paramSmoothCoeff_ * (delayToReverbTarget_ - delayToReverbSmooth_);
     reverbSendSmooth_ += paramSmoothCoeff_ * (reverbSendTarget_ - reverbSendSmooth_);
@@ -220,7 +226,7 @@ void FxRack::processSample(float dryL, float dryR, float delayModSec,
     const float delayedClean = delayLoopDc_.process(delayedTone);
 
     const float monoDry = 0.5f * (dryL + dryR);
-    const float delayIn = monoDry * delaySendSmooth_ + delayedClean * delayFbSmooth_;
+    const float delayIn = delaySendSignal + delayedClean * delayFbSmooth_;
     // Soft limit inside feedback loop to guarantee bounded output at high feedback
     const float delayWriteVal = 1.6f * fastTanh(delayIn * (1.0f / 1.6f));
     dram_->delayBuf[delayWritePos_] = flushDenormal(delayWriteVal);

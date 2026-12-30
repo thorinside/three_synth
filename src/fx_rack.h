@@ -68,6 +68,11 @@ public:
     void processSample(float dryL, float dryR, float delayModSec,
                        float& outL, float& outR);
 
+    // Same as processSample(), but accepts an explicit pre-scaled delay send signal
+    // (supporting audio-rate/matrix-modulated Echo sends in Vector and Strata).
+    void processSampleWithSend(float dryL, float dryR, float delaySendSignal,
+                               float delayModSec, float& outL, float& outR);
+
     bool reverbActive() const { return reverbActive_; }
 
 private:
