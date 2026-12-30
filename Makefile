@@ -46,7 +46,8 @@ DEPS := $(OBJECTS:.o=.d)
 CORE_DSP_TEST := build/unit/core_dsp_test
 VECTOR_STRATA_TEST := build/unit/vector_strata_test
 HALYARD_TEST := build/unit/halyard_voice_test
-UNIT_TESTS := $(CORE_DSP_TEST) $(VECTOR_STRATA_TEST) $(HALYARD_TEST)
+PLUGIN_TEST := build/unit/plugin_integration_test
+UNIT_TESTS := $(CORE_DSP_TEST) $(VECTOR_STRATA_TEST) $(HALYARD_TEST) $(PLUGIN_TEST)
 
 all: $(OUTPUT)
 
@@ -83,10 +84,17 @@ $(HALYARD_TEST): tests/halyard_voice_test.cpp src/dsp_common.h src/voice_control
 		-fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc \
 		tests/halyard_voice_test.cpp src/halyard_voice.cpp -o $@
 
+$(PLUGIN_TEST): tests/plugin_integration_test.cpp tests/mock_nt_globals.cpp $(PLUGIN_SOURCES) src/params.h src/dsp_common.h src/voice_controller.h src/fx_rack.h src/vector_voice.h src/strata_voice.h src/halyard_voice.h
+	@mkdir -p $(@D)
+	$(NATIVE_CXX) -std=c++11 -O1 -g $(COMMON_WARNINGS) -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -fno-omit-frame-pointer $(INCLUDES) \
+		tests/plugin_integration_test.cpp tests/mock_nt_globals.cpp $(PLUGIN_SOURCES) -o $@
+
 unit: $(UNIT_TESTS)
 	ASAN_OPTIONS=detect_leaks=0 $(CORE_DSP_TEST)
 	ASAN_OPTIONS=detect_leaks=0 $(VECTOR_STRATA_TEST)
 	ASAN_OPTIONS=detect_leaks=0 $(HALYARD_TEST)
+	ASAN_OPTIONS=detect_leaks=0 $(PLUGIN_TEST)
 
 inspect: hardware
 	$(PYTHON) scripts/inspect_elf.py $(ARM_READELF) $(ARM_NM) plugins/$(PLUGIN_NAME).o
