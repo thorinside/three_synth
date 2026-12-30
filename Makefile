@@ -47,7 +47,8 @@ CORE_DSP_TEST := build/unit/core_dsp_test
 VECTOR_STRATA_TEST := build/unit/vector_strata_test
 HALYARD_TEST := build/unit/halyard_voice_test
 PLUGIN_TEST := build/unit/plugin_integration_test
-UNIT_TESTS := $(CORE_DSP_TEST) $(VECTOR_STRATA_TEST) $(HALYARD_TEST) $(PLUGIN_TEST)
+PRESET_LOADER_TEST := build/unit/preset_loader_test
+UNIT_TESTS := $(CORE_DSP_TEST) $(VECTOR_STRATA_TEST) $(HALYARD_TEST) $(PLUGIN_TEST) $(PRESET_LOADER_TEST)
 
 all: $(OUTPUT)
 
@@ -90,11 +91,21 @@ $(PLUGIN_TEST): tests/plugin_integration_test.cpp tests/mock_nt_globals.cpp $(PL
 		-fno-sanitize-recover=all -fno-omit-frame-pointer $(INCLUDES) \
 		tests/plugin_integration_test.cpp tests/mock_nt_globals.cpp $(PLUGIN_SOURCES) -o $@
 
+$(PRESET_LOADER_TEST): tests/preset_loader_test.cpp tests/mock_nt_globals.cpp $(PLUGIN_SOURCES) src/params.h
+	@mkdir -p $(@D)
+	$(NATIVE_CXX) -std=c++11 -O1 -g $(COMMON_WARNINGS) -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -fno-omit-frame-pointer $(INCLUDES) \
+		tests/preset_loader_test.cpp tests/mock_nt_globals.cpp $(PLUGIN_SOURCES) -o $@
+
 unit: $(UNIT_TESTS)
 	ASAN_OPTIONS=detect_leaks=0 $(CORE_DSP_TEST)
 	ASAN_OPTIONS=detect_leaks=0 $(VECTOR_STRATA_TEST)
 	ASAN_OPTIONS=detect_leaks=0 $(HALYARD_TEST)
 	ASAN_OPTIONS=detect_leaks=0 $(PLUGIN_TEST)
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tests -p 'test_*.py' -v
+
+presets:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/generate_presets.py --starter --out-dir presets
 
 inspect: hardware
 	$(PYTHON) scripts/inspect_elf.py $(ARM_READELF) $(ARM_NM) plugins/$(PLUGIN_NAME).o
@@ -113,4 +124,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all hardware test unit inspect size static-analysis clean
+.PHONY: all hardware test unit presets inspect size static-analysis clean
