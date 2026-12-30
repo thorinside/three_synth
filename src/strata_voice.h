@@ -121,6 +121,7 @@ private:
     float randTarget_;
     float randSmooth_;
     float accentSmooth_;
+    float accentHardSmooth_;
     bool prevGate_;
     bool isLegato_;
 

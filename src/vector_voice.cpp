@@ -132,8 +132,8 @@ void VectorVoice::syncOnActivate(const NoteControl& nc) {
     sat_.reset();
     noteCents_ = (nc.midiPitch - 69.0f) * 100.0f;
     keyCv_ = clampf((nc.midiPitch - 48.0f) * (1.0f / 24.0f), -1.0f, 1.0f);
-    accentSmooth_ = nc.accent;
-    accentAmpSmooth_ = 0.79f + 0.21f * nc.accent;
+    accentSmooth_ = clampf(nc.accent, 0.0f, 1.0f);
+    accentAmpSmooth_ = nc.accentFlag ? 1.0f : 0.79f;
     filterUpdateCounter_ = 0;
     prevGate_ = nc.gate;
     if (nc.gate) {
@@ -216,7 +216,7 @@ void VectorVoice::processSample(const NoteControl& nc, VectorVoiceOutput& out) {
     const float accCoeff = tauToCoeff(0.003f, sampleRate_);
     const float targetAcc = clampf(nc.accent, 0.0f, 1.0f);
     accentSmooth_ += accCoeff * (targetAcc - accentSmooth_);
-    const float targetAccAmp = 0.79f + 0.21f * targetAcc;
+    const float targetAccAmp = nc.accentFlag ? 1.0f : 0.79f;
     accentAmpSmooth_ += accCoeff * (targetAccAmp - accentAmpSmooth_);
 
     // 3. Exponential ADSR matching Vector-16.html taus: a/3300, d/3100, r/3100

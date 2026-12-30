@@ -351,7 +351,7 @@ void VoiceController::processSample(const CvSample& cv, bool allowMidiLegato, No
 
     // Accent / Velocity
     float velocityOut = midiVelocity_;
-    float accentOut = midiAccentFlag_ ? 1.0f : 0.0f;
+    float accentOut = midiVelocity_;
     bool accentFlagOut = midiAccentFlag_;
     if (cv.hasAccentCv) {
         const float norm = clampf(cv.accentCvVolts * 0.2f, 0.0f, 1.0f);

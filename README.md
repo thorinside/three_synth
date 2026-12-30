@@ -47,7 +47,7 @@ Select the active engine on the **Main** page with `Engine` (`Vector`, `Halyard`
 |---|---|---|
 | `Pitch CV` | `None` (0) | 1 V/Oct. `0 V` maps to `0V Note` (default **MIDI note 48 / 130.81 Hz**, C3 in C4=60 convention). |
 | `Gate CV` | `None` (0) | Schmitt trigger: rises above **1.5 V**, falls below **1.0 V** (1.0–1.5 V dead band rejects chatter). |
-| `Accent/Vel CV` | `None` (0) | 0–5 V normalized to 0–100% continuous velocity/accent; `>= Accent thresh` (default **2.5 V**) sets accent high. |
+| `Accent/Vel CV` | `None` (0) | 0–5 V normalized to 0–100% continuously feeds the modulation matrix `Accent` source; voltages `>= Accent thresh` (default **2.5 V**) engage the full hard-wired accent in each engine (Vector accent gain `1.0`, Halyard full `Env 1`/`Env 2` peaks, Strata `+760 ct` cutoff and `+0.36` post-VCA gain), while voltages below `Accent thresh` leave the hard-wired accent off (Vector `0.79`, Halyard peaks attenuated by `H: Accent`, Strata `+0 ct` / `0.82`). |
 | `Vel/Mod CV` | `None` (0) | 0–5 V maps to `0..1` (clamped `±1` for bipolar ±5 V CV), feeding Halyard's `Vel/Mod` patch source. |
 
 ### Auto CV/MIDI Ownership Rule
@@ -60,7 +60,7 @@ Select the active engine on the **Main** page with `Engine` (`Vector`, `Halyard`
   - If `Pitch CV` is also assigned while `Gate CV` is `None`, `Pitch CV` acts as a V/Oct transpose offset added to the active or last-released MIDI note (so release tails stay on the released note plus transpose; before any MIDI note has been played, pitch falls back to `0V Note + Pitch CV`).
 - **MIDI Pitch Bend** (`0xE0`, scaled by `Bend range`, default `±2 st`) is always active in both CV and MIDI modes.
 - **MIDI fallbacks when CV buses are `None`:**
-  - `Accent/Vel CV = None`: MIDI velocity (`vel / 127`) sets velocity/accent, with accent flag high at velocity `>= 100`.
+  - `Accent/Vel CV = None`: MIDI velocity (`vel / 127`) continuously feeds the modulation matrix `Accent` source, while velocity `>= 100` engages the full hard-wired accent path (velocity `< 100` leaves the hard-wired accent off).
   - `Vel/Mod CV = None`: uses MIDI **CC 1 (Mod Wheel)** when non-zero, otherwise falls back to the active MIDI note velocity.
 
 ### Panic Messages
@@ -91,7 +91,7 @@ Select the active engine on the **Main** page with `Engine` (`Vector`, `Halyard`
 | Routing | `MIDI channel` | `Omni`, `1..16` | `Omni` | MIDI channel filter |
 | Routing | `0V Note` | MIDI `0..127` | `48` (C3, 130.81 Hz) | Pitch CV 0 V reference note |
 | Routing | `Bend range` | `1..24 st` | `2 st` | MIDI Pitch Bend range |
-| Routing | `Accent thresh` | `0.5..5.0 V` | `2.5 V` | Threshold on `Accent/Vel CV` for accent trigger |
+| Routing | `Accent thresh` | `0.5..5.0 V` | `2.5 V` | Binary threshold on `Accent/Vel CV` for each engine's hard-wired accent path (off below, full at/above); matrix `Accent` source stays continuous 0–5 V |
 
 ### Halyard Pages (9 Pages Active When `Engine = Halyard`)
 

@@ -179,7 +179,8 @@ static void testEnvelopesPinContinuityAndAccentScaling() {
     nc.midiPitch = 60.0f;
     nc.gate = true;
     nc.retrigger = true;
-    nc.accent = 0.0f;
+    nc.accent = 0.4f;
+    nc.accentFlag = false;
     for (int i = 0; i < 300; ++i) {
         HalyardVoiceOutput o;
         voice.processSample(nc, o);
@@ -188,7 +189,8 @@ static void testEnvelopesPinContinuityAndAccentScaling() {
     assert(fabsf(voice.env2Value() - 0.55f) < 0.03f);
 
     nc.retrigger = true;
-    nc.accent = 1.0f;
+    nc.accent = 0.4f;
+    nc.accentFlag = true;
     for (int i = 0; i < 300; ++i) {
         HalyardVoiceOutput o;
         voice.processSample(nc, o);

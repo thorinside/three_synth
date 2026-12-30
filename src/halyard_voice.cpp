@@ -261,7 +261,7 @@ void HalyardVoice::syncOnActivate(const NoteControl& nc) {
     pitchCents_ = (nc.midiPitch - 60.0f) * 100.0f;
     pitchTargetCents_ = pitchCents_;
     pitchGlideActive_ = false;
-    accValue_ = nc.accent;
+    accValue_ = clampf(nc.accent, 0.0f, 1.0f);
     modSmooth_ = nc.modCv;
     gateValue_ = nc.gate ? 1.0f : 0.0f;
     prevGate_ = nc.gate;
@@ -369,9 +369,10 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
         accValue_ = clampf(nc.accent, 0.0f, 1.0f);
         gateValue_ = 1.0f;
 
+        const float accHit = nc.accentFlag ? 1.0f : 0.0f;
         const float accAmt = clampf(params_.accentAmt, 0.0f, 1.0f);
-        const float e1Peak = 1.0f - 0.40f * accAmt * (1.0f - accValue_);
-        const float e2Peak = 1.0f - 0.45f * accAmt * (1.0f - accValue_);
+        const float e1Peak = 1.0f - 0.40f * accAmt * (1.0f - accHit);
+        const float e2Peak = 1.0f - 0.45f * accAmt * (1.0f - accHit);
         env1_.noteOn(e1Peak, params_.e1AttackSec, params_.e1DecaySec, params_.e1Sustain, sampleRate_);
         env2_.noteOn(e2Peak, params_.e2AttackSec, params_.e2DecaySec, params_.e2Sustain, sampleRate_);
 
@@ -414,7 +415,8 @@ void HalyardVoice::processSample(const NoteControl& nc, HalyardVoiceOutput& out)
         }
     }
 
-    // Smooth Vel/Mod lane (2 ms tau matching halyard-synth.html e.mod)
+    // Smooth continuous Accent and Vel/Mod lanes
+    accValue_ += tauToCoeff(0.003f, sampleRate_) * (clampf(nc.accent, 0.0f, 1.0f) - accValue_);
     modSmooth_ += tauToCoeff(0.002f, sampleRate_) * (nc.modCv - modSmooth_);
 
     // 3. Evaluate envelopes, noise, and control sources

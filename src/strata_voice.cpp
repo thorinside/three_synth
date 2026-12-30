@@ -73,6 +73,7 @@ StrataVoice::StrataVoice()
       randTarget_(0.0f),
       randSmooth_(0.0f),
       accentSmooth_(0.0f),
+      accentHardSmooth_(0.0f),
       prevGate_(false),
       isLegato_(false),
       envStage_(kEnvIdle),
@@ -100,6 +101,7 @@ void StrataVoice::reset(float sampleRate) {
     randTarget_ = 0.0f;
     randSmooth_ = 0.0f;
     accentSmooth_ = 0.0f;
+    accentHardSmooth_ = 0.0f;
     prevGate_ = false;
     isLegato_ = false;
     envStage_ = kEnvIdle;
@@ -151,7 +153,8 @@ void StrataVoice::syncOnActivate(const NoteControl& nc) {
         bTapBuf_[i] = 0.0f;
     currentFreqHz_ = midiToHz(nc.midiPitch);
     keyCv_ = (nc.midiPitch - 48.0f) * (1.0f / 36.0f);
-    accentSmooth_ = nc.accent;
+    accentSmooth_ = clampf(nc.accent, 0.0f, 1.0f);
+    accentHardSmooth_ = nc.accentFlag ? 1.0f : 0.0f;
     filterUpdateCounter_ = 0;
     prevGate_ = nc.gate;
     if (nc.gate) {
@@ -238,6 +241,7 @@ void StrataVoice::processSample(const NoteControl& nc, StrataVoiceOutput& out) {
     const float cvCoeff = tauToCoeff(0.004f, sampleRate_);
     keyCv_ += cvCoeff * (targetKeyCv - keyCv_);
     accentSmooth_ += cvCoeff * (clampf(nc.accent, 0.0f, 1.0f) - accentSmooth_);
+    accentHardSmooth_ += cvCoeff * ((nc.accentFlag ? 1.0f : 0.0f) - accentHardSmooth_);
     randSmooth_ += tauToCoeff(0.002f, sampleRate_) * (randTarget_ - randSmooth_);
 
     // 3. Envelope matching Strata-16.html taus: att/3, dec/3, rel/4
@@ -348,7 +352,7 @@ void StrataVoice::processSample(const NoteControl& nc, StrataVoiceOutput& out) {
     // 7. Lowpass filter with hard-wired Env contour + Accent +760 ct brightness + matrix
     if (hasAudioRateFilterMod_ || filterUpdateCounter_ <= 0) {
         const float cutoffCents = envVal_ * smoothEnvCents_
-            + accentSmooth_ * 760.0f
+            + accentHardSmooth_ * 760.0f
             + dst[2];
         const float modCutoff = clampf(
             smoothCutoff_ * centsToRatio(cutoffCents), 20.0f, 0.45f * sampleRate_);
@@ -364,7 +368,7 @@ void StrataVoice::processSample(const NoteControl& nc, StrataVoiceOutput& out) {
     // 8. Post-filter drive -> 2x tanh(2.3x) -> Env VCA -> post mod/accent gain (.82 + .36*acc + Level)
     const float driven = sat_.process(filtered * smoothPreDrive_, 2.3f);
     const float vca = driven * envVal_;
-    const float postGain = clampf(0.82f + accentSmooth_ * 0.36f + dst[4], 0.0f, 2.5f);
+    const float postGain = clampf(0.82f + accentHardSmooth_ * 0.36f + dst[4], 0.0f, 2.5f);
     const float voiceOut = vca * postGain;
 
     const float echoSendGain = clampf(smoothEchoSend_ + dst[5], 0.0f, 2.0f);

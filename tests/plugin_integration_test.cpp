@@ -514,6 +514,112 @@ static void testMidiReleasePitchWithPitchCvTranspose(const _NT_factory* factory,
     }
 }
 
+static void testAccentThresholdAcrossAllEngines(const _NT_factory* factory,
+                                                const _NT_algorithmMemoryPtrs& ptrs,
+                                                const _NT_algorithmRequirements& req) {
+    testSetSampleRate(48000u);
+    const size_t nf = 24;
+    std::vector<float> bus(static_cast<size_t>(kNT_lastBus) * nf, 0.0f);
+
+    auto renderAccentCase = [&](int eng, float accVolts, int16_t threshRaw,
+                                bool clearRoutes, bool addMatrixAmpRoute,
+                                std::vector<float>& outSamples) {
+        std::vector<int16_t> vals;
+        _NT_algorithm* alg = nullptr;
+        initFreshPlugin(factory, ptrs, req, vals, alg);
+        auto setP = [&](int p, int16_t v) {
+            vals[static_cast<size_t>(p)] = v;
+            factory->parameterChanged(alg, p);
+        };
+        setP(kParamEngine, static_cast<int16_t>(eng));
+        setP(kParamOutputLMode, 1);
+        setP(kParamOutputRMode, 1);
+        setP(kParamGateCv, 2);
+        setP(kParamAccentCv, 3);
+        setP(kParamAccentThresh, threshRaw);
+
+        if (clearRoutes) {
+            if (eng == kEngineVector) {
+                for (int s = 0; s < 8; ++s)
+                    setP(kParamVR1Src + s * 3, 0);
+                if (addMatrixAmpRoute) {
+                    setP(kParamVR1Src, 3); // Accent
+                    setP(kParamVR1Dst, 3); // VCA
+                    setP(kParamVR1Amt, 100);
+                }
+            } else if (eng == kEngineHalyard) {
+                for (int s = 0; s < 8; ++s)
+                    setP(kParamHR1Src + s * 3, 0);
+                if (addMatrixAmpRoute) {
+                    setP(kParamHR1Src, 13); // Accent
+                    setP(kParamHR1Dst, 10); // Amp
+                    setP(kParamHR1Amt, 100);
+                }
+            } else {
+                for (int s = 0; s < 8; ++s)
+                    setP(kParamSR1Src + s * 3, 0);
+                if (addMatrixAmpRoute) {
+                    setP(kParamSR1Src, 4); // Accent
+                    setP(kParamSR1Dst, 4); // Level
+                    setP(kParamSR1Amt, 100);
+                }
+            }
+        }
+
+        outSamples.clear();
+        outSamples.reserve(300 * nf);
+        for (int b = 0; b < 300; ++b) { // 150 ms
+            memset(bus.data(), 0, bus.size() * sizeof(float));
+            for (size_t f = 0; f < nf; ++f) {
+                bus[busIdx(1, nf, f)] = 5.0f;
+                bus[busIdx(2, nf, f)] = accVolts;
+            }
+            factory->step(alg, bus.data(), static_cast<int>(nf / 4));
+            for (size_t f = 0; f < nf; ++f)
+                outSamples.push_back(bus[busIdx(12, nf, f)]);
+        }
+    };
+
+    auto computeRms = [](const std::vector<float>& s, size_t start) {
+        double sum = 0.0;
+        for (size_t i = start; i < s.size(); ++i)
+            sum += static_cast<double>(s[i]) * static_cast<double>(s[i]);
+        return sqrtf(static_cast<float>(sum / static_cast<double>(s.size() - start)));
+    };
+
+    for (int eng = 0; eng < kNumEngines; ++eng) {
+        // 1. Fixed Accent CV = 2.0 V: moving Accent thresh 0.5 V (5) vs 5.0 V (50) changes output
+        std::vector<float> belowThresh, aboveThresh, full5V;
+        renderAccentCase(eng, 2.0f, 5, false, false, belowThresh);  // 2.0 V >= 0.5 V -> accented
+        renderAccentCase(eng, 2.0f, 50, false, false, aboveThresh); // 2.0 V < 5.0 V -> unaccented
+        float maxDiff = 0.0f;
+        for (size_t i = 0; i < belowThresh.size(); ++i) {
+            const float d = fabsf(belowThresh[i] - aboveThresh[i]);
+            if (d > maxDiff)
+                maxDiff = d;
+        }
+        assert(maxDiff > 0.15f);
+        assert(computeRms(belowThresh, 1200) > computeRms(aboveThresh, 1200) * 1.15f);
+
+        // 2. With routes cleared, 2.0 V >= 0.5 V gives the EXACT full hard-wired accent of 5.0 V >= 2.5 V
+        renderAccentCase(eng, 2.0f, 5, true, false, belowThresh);
+        renderAccentCase(eng, 5.0f, 25, true, false, full5V);
+        float maxHardDiff = 0.0f;
+        for (size_t i = 0; i < belowThresh.size(); ++i) {
+            const float d = fabsf(belowThresh[i] - full5V[i]);
+            if (d > maxHardDiff)
+                maxHardDiff = d;
+        }
+        assert(maxHardDiff < 1.0e-4f);
+
+        // 3. Matrix Accent source still tracks continuous 0..5 V even when both voltages are below thresh
+        std::vector<float> lowCont, highCont;
+        renderAccentCase(eng, 1.0f, 50, true, true, lowCont);  // 0.2 continuous, hard accent OFF
+        renderAccentCase(eng, 4.0f, 50, true, true, highCont); // 0.8 continuous, hard accent OFF
+        assert(computeRms(highCont, 1200) > computeRms(lowCont, 1200) * 1.15f);
+    }
+}
+
 int main() {
     assert(pluginEntry(kNT_selector_version, 0) == kNT_apiVersion13);
     assert(pluginEntry(kNT_selector_numFactories, 0) == 1);
@@ -779,6 +885,7 @@ int main() {
     testHeldGateGlideAndHalyardPitchBend(factory, ptrs, req);
     testSameBlockMidiNoteOnOff(factory, ptrs, req);
     testMidiReleasePitchWithPitchCvTranspose(factory, ptrs, req);
+    testAccentThresholdAcrossAllEngines(factory, ptrs, req);
 
     free(dram);
     free(sram);

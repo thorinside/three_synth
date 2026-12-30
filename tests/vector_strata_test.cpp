@@ -113,15 +113,16 @@ static void testVectorAccentAndPostFilterDrive() {
         p.routes[i].src = 0;
     voice.setParams(p);
 
-    // Measure normal vs accented level
-    auto renderPeak = [&](float accent) {
+    // Measure normal vs accented level driven by accentFlag (independent of continuous nc.accent)
+    auto renderPeak = [&](bool accentFlag, float continuousAccent) {
         voice.reset(48000.0f);
         voice.setParams(p);
         NoteControl nc = {};
         nc.midiPitch = 48.0f;
         nc.gate = true;
         nc.retrigger = true;
-        nc.accent = accent;
+        nc.accent = continuousAccent;
+        nc.accentFlag = accentFlag;
         float rms = 0.0f;
         for (int i = 0; i < 4800; ++i) {
             VectorVoiceOutput o;
@@ -133,11 +134,13 @@ static void testVectorAccentAndPostFilterDrive() {
         return sqrtf(rms / 3600.0f);
     };
 
-    const float rmsNormal = renderPeak(0.0f);
-    const float rmsAccent = renderPeak(1.0f);
+    const float rmsNormal = renderPeak(false, 0.4f);
+    const float rmsAccent = renderPeak(true, 0.4f);
+    const float rmsAccentFullCv = renderPeak(true, 1.0f);
     assert(rmsNormal > 0.05f);
-    // Accent gain ratio is 1.0 / 0.79 ~= 1.265
+    // Accent gain ratio is 1.0 / 0.79 ~= 1.265; full hard-wired accent is identical regardless of continuous CV
     assert(rmsAccent > rmsNormal * 1.15f);
+    assert(fabsf(rmsAccent - rmsAccentFullCv) < 1.0e-5f);
     assert(fabsf(VectorVoice::applyOutputLimiter(10.0f)) <= 0.91f);
 }
 
@@ -168,14 +171,15 @@ static void testStrataAccentBrightnessLevelAndBAudioFm() {
     for (int i = 0; i < 8; ++i)
         p.routes[i].src = 0;
 
-    auto measureStats = [&](float accent, float& outRms, float& outDiffRms) {
+    auto measureStats = [&](bool accentFlag, float continuousAccent, float& outRms, float& outDiffRms) {
         voice.reset(sr);
         voice.setParams(p);
         NoteControl nc = {};
         nc.midiPitch = 48.0f;
         nc.gate = true;
         nc.retrigger = true;
-        nc.accent = accent;
+        nc.accent = continuousAccent;
+        nc.accentFlag = accentFlag;
         float sumSq = 0.0f;
         float diffSq = 0.0f;
         float prev = 0.0f;
@@ -197,9 +201,12 @@ static void testStrataAccentBrightnessLevelAndBAudioFm() {
 
     float rmsNorm = 0.0f, diffNorm = 0.0f;
     float rmsAcc = 0.0f, diffAcc = 0.0f;
-    measureStats(0.0f, rmsNorm, diffNorm);
-    measureStats(1.0f, rmsAcc, diffAcc);
+    float rmsAccFull = 0.0f, diffAccFull = 0.0f;
+    measureStats(false, 0.4f, rmsNorm, diffNorm);
+    measureStats(true, 0.4f, rmsAcc, diffAcc);
+    measureStats(true, 1.0f, rmsAccFull, diffAccFull);
     assert(rmsAcc > rmsNorm * 1.3f);
+    assert(fabsf(rmsAcc - rmsAccFull) < 1.0e-5f);
     // Brightness ratio (HF derivative / RMS) increases due to +760 ct cutoff shift
     assert((diffAcc / rmsAcc) > (diffNorm / rmsNorm) * 1.15f);
 
