@@ -11,8 +11,8 @@ It has no internal step sequencer by design: drive it from an external Eurorack 
 ## Requirements & Installation
 
 - **Firmware:** Expert Sleepers disting NT firmware **1.15.0 or later** (uses plug-in API v13 for 64 logical buses and dynamic parameter pages).
-- **Package:** Get `three_synth.zip` from [GitHub Releases](https://github.com/thorinside/three_synth/releases) or [download a build before the first release](docs/PLAYING.md#get-a-build-before-the-first-release). Extract it directly onto the root of your disting NT MicroSD card. This installs the plug-in at `/programs/plug-ins/three_synth.o` and all six starter presets directly under `/presets/Three/`. Reinsert the MicroSD card and rescan plug-ins or reboot the module.
-- **Manual installation:** Copy `three_synth.o` to `/programs/plug-ins/three_synth.o` and copy the six starter `.json` presets from `presets/` into `/presets/Three/` on the MicroSD card, then rescan plug-ins or reboot the module.
+- **Package:** Get `three_synth.zip` from [GitHub Releases](https://github.com/thorinside/three_synth/releases) or [download a build before the first release](docs/PLAYING.md#get-a-build-before-the-first-release). Extract it directly onto the root of your disting NT MicroSD card. This installs the plug-in at `/programs/plug-ins/three_synth.o` and all six starter presets directly under `/presets/Three/`. With the rack off, reinsert the card and then switch on.
+- **Manual installation:** Copy `three_synth.o` to `/programs/plug-ins/three_synth.o` and copy the six starter `.json` presets from `presets/` into `/presets/Three/` on the MicroSD card. With the rack off, reinsert the card and then switch on.
 
 ---
 

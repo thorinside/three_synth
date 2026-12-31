@@ -22,13 +22,15 @@ Sign in to GitHub and open [successful main builds](https://github.com/thorinsid
 
 ## Load a sound
 
-On the NT, press **button 1** (far left) to open or close the menu. Turn the **left encoder** to highlight an item and press it to select. Button 2 takes you back one menu level.
+The NT has three **knobs** that stop at each end and two **encoders** that turn all the way around. These steps use the default button and encoder settings.
+
+Press **button 1** (far left) to open or close the menu. Turn the **left encoder** to highlight an item and press it to select. Button 2 takes you back one menu level.
 
 > [!IMPORTANT]
 > [Save your current setup](#save-your-sound) first. Loading a preset replaces the whole setup, including other instruments and connections.
 
 1. Turn your listening level down. Connect **Outputs 1 and 2** to the left and right inputs of your Eurorack mixer or output module.
-2. Choose **Presets → Load preset**. Open the `presets/Three` folder and choose `vector_copper_bass.json`. The NT loads Three for you.
+2. Choose **Presets → Load preset**. In `presets`, open **Three** and choose `vector_copper_bass.json`. The NT loads Three for you.
 3. Leave the menu. In the list of instruments and effects, highlight **Three** and press the left encoder to see its settings.
 
 **Keep your current setup instead:** Choose **Algorithms → Add algorithm**. Find **Three** after the built-in choices. If you see **Load**, select it first. Then select **Add**. This starts you with a plain Halyard sound, not the Berlin Relay preset.
@@ -37,7 +39,7 @@ On the NT, press **button 1** (far left) to open or close the menu. Turn the **l
 
 - Turn the **left knob** to choose a page, such as **Main** or **Routing**.
 - Turn the **centre knob** to choose a setting on that page.
-- Turn the **right knob** to change its value.
+- Turn the **right knob** to change its value. For small adjustments, turn the **right encoder**.
 
 Try **Main → Engine**. The pages change with the instrument. Each instrument remembers your edits while you switch. All three share **Volume** (starts at 70%) and **Routing** (your connections).
 
@@ -62,11 +64,22 @@ Use two cables from a Eurorack keyboard or sequencer. **CV** means control volta
 
 ## Shape your sound
 
-The pictures show the **original browser instruments**, not the NT screen. Select a picture for a closer look. On the NT, use the page names below. The letters `V:`, `H:` and `S:` identify the instrument. Each example starts with a preset from `presets/Three`.
+The pictures show the **original browser instruments**, not the NT screen. Select a picture for a closer look. You don't need a browser to play Three. Each example uses a preset from `presets/Three`.
 
-**In a browser**, choose the named preset and leave playback stopped. Click the piano keys or press **A**, **S** or **D** on your computer. Use **Z** and **X** to move down or up an octave. Drag a knob up or down. Hold **Shift** for small changes.
+On the NT, the letters `V:`, `H:` and `S:` identify the instrument. The presets keep the sounds without the browser patterns. Echoes repeat at a fixed interval rather than following changes in tempo.
 
-**On the NT**, you get the sounds without the browser patterns. Echoes repeat at a fixed interval rather than following changes in tempo.
+<details>
+<summary>Already have the original browser instruments? Play them on your computer</summary>
+
+These are separate HTML files, not part of the NT download. If you have access to the original Substrate workspace, look in **Artifacts** for `Vector-16.html`, `halyard-synth.html` or `Strata-16.html`.
+
+1. Open the file in your browser. Choose the preset in the picture's caption. Leave playback stopped.
+2. Click the piano keys or press **A**, **S** or **D** on your computer. Use **Z** and **X** to move down or up an octave. Drag a knob up or down. Hold **Shift** for small changes.
+3. To connect two controls, tap an output and then an input. In Vector, tap the cable to adjust its strength. In Halyard, use the slider under the cables. In Strata, select the connection and change **Depth**.
+
+**Keep your edits:** Vector loses edits when you switch presets, so note your changes first. In Halyard, open **Patch data** and copy the text to a file. In Strata, **Save slot** keeps one snapshot and **Recall** brings it back. If your browser blocks storage, the snapshot lasts only for this session.
+
+</details>
 
 ### Vector
 
@@ -94,6 +107,8 @@ The pictures show the **original browser instruments**, not the NT screen. Selec
 2. Raise **H: E2 Release** to about a second. Let go and listen to the fade. **E2** shapes volume. **E1** shapes brightness instead.
 3. On **FX**, lower **H: Delay Mix** for quieter echoes. Raise **H: Reverb Mix** for a roomier sound.
 
+**Reading the picture:** The browser shows how far each cable moves a control. The NT shows the strength you set: 75%, 50% and 50% for the first three connections. The NT preset also shows 40% for VCO 1 width rather than 41%, and has no LFO sync switch.
+
 In this preset, the browser's **step mod** cable controls brightness. On the NT, **Vel/Mod** takes its place. Try moving the keyboard's modulation wheel. With the wheel at zero, Three uses how hard you play. You can also assign **Vel/Mod CV** to a separate input.
 
 **Try next:** `halyard_bell_foundry.json` for a metallic ring.
@@ -110,13 +125,13 @@ In this preset, the browser's **step mod** cable controls brightness. On the NT,
 2. Slowly change **S: Tune B** near zero. Listen for a gentle pulsing as the pitches move apart.
 3. Play a few notes with pauses. Raise **Echo → S: Echo Mix** to hear louder repeats, or **S: Echo Regen** to make them last longer.
 
+**Reading the picture:** The browser's **Master** is at 66%. The NT starts at 70% **Volume** and also lets you set the time between repeats with **Echo → S: Echo Time** (388 milliseconds here).
+
 **Try next:** `strata_glass_orchard.json` for a glassy pluck.
 
 ## Connect two controls
 
-A cable in the pictures lets one control change another. In the browser, tap an output and then an input. In Vector, tap the cable to adjust its strength. In Halyard, use the slider under the cables. In Strata, select the connection and change **Depth**.
-
-On the NT, each instrument has eight connections on **Patch 1-4** and **Patch 5-8**. These are for shaping sound. Use **Routing** for physical cables.
+A cable in the pictures lets one control change another. On the NT, each instrument has eight connections on **Patch 1-4** and **Patch 5-8**. These are for shaping sound. Use **Routing** for physical cables.
 
 **Try a gentle pitch wobble in Strata:**
 
@@ -128,11 +143,9 @@ On the NT, each instrument has eight connections on **Patch 1-4** and **Patch 5-
 
 **On the NT**, save a preset to keep both your sound and your cable settings.
 
-1. Open **Presets → Name preset**. Give your setup a new name so you keep the original. Press the left encoder to accept it.
+1. Open **Presets → Name preset**. Give your setup a new name so you keep the original. Turn the left encoder to move the cursor and the right encoder to change each letter. Press the left encoder to accept the name.
 2. Choose **Set save location** in the Presets menu and select a folder on the card.
 3. Choose **Save preset**. To play it again, use **Presets → Load preset** and open that folder.
-
-**In the browser**, keep a separate copy. Vector loses edits when you switch presets, so note your changes first. In Halyard, open **Patch data** and copy the text to a file. In Strata, **Save slot** keeps one snapshot and **Recall** brings it back. If your browser blocks storage, the snapshot lasts only for this session.
 
 ## Solve a problem
 
@@ -142,7 +155,7 @@ On the NT, each instrument has eight connections on **Patch 1-4** and **Patch 5-
 | No sound at all. | Send a note. Check **Main → Volume** and that **Routing → Output L** and **Output R** match your mixer connections. Check that Three isn't bypassed. |
 | MIDI stopped working. | Set **Gate CV** to **None** and **MIDI channel** to **Omni**. Check the MIDI output in your app. |
 | CV notes don't start or stop. | Check the input assignments. The gate must rise above 1.5 V to start a note and fall below 1 V to release it. |
-| CV pitch is an octave low. | On **Routing**, try changing **0V Note** from 48 to 60. |
+| CV pitch is an octave off. | On **Routing**, adjust **0V Note** by 12. From 48, try 60 if the sound is too low or 36 if it's too high. |
 | A note won't stop. | Release the sustain pedal or lower the gate. MIDI Stop won't release a note held by a gate. For immediate silence, send MIDI **All Sound Off** (CC 120). Lower the gate before playing again. |
 
 More detail: [Three parameter reference](../README.md#parameter-reference) · [Expert Sleepers firmware and manuals](https://www.expert-sleepers.co.uk/distingNTfirmwareupdates.html)
