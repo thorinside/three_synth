@@ -1,5 +1,7 @@
 # Three — Three-Engine Monosynth for disting NT
 
+[**Start here: Play Three on the disting NT**](docs/PLAYING.md) — Install the plug-in, play your first note with MIDI or CV, and explore all three sounds with pictures.
+
 **Three** (`GUID: Thre`) is a monophonic, single-slot synthesizer plug-in for the Expert Sleepers **disting NT** combining three distinct semi-modular synthesis engines—**Vector**, **Halyard**, and **Strata**—behind one shared external CV/Gate + MIDI performance controller and one shared stereo Delay + Reverb FX rack.
 
 It has no internal step sequencer by design: drive it from an external Eurorack sequencer, a MIDI controller/sequencer, or an upstream disting NT algorithm over Aux buses.
@@ -9,7 +11,7 @@ It has no internal step sequencer by design: drive it from an external Eurorack 
 ## Requirements & Installation
 
 - **Firmware:** Expert Sleepers disting NT firmware **1.15.0 or later** (uses plug-in API v13 for 64 logical buses and dynamic parameter pages).
-- **Release package (recommended):** Download `three_synth.zip` from [GitHub Releases](https://github.com/thorinside/three_synth/releases) and extract it directly onto the root of your disting NT MicroSD card. This installs the plug-in at `/programs/plug-ins/three_synth.o` and all six starter presets directly under `/presets/Three/`. Reinsert the MicroSD card and rescan plug-ins or reboot the module.
+- **Package:** Get `three_synth.zip` from [GitHub Releases](https://github.com/thorinside/three_synth/releases) or [download a build before the first release](docs/PLAYING.md#get-a-build-before-the-first-release). Extract it directly onto the root of your disting NT MicroSD card. This installs the plug-in at `/programs/plug-ins/three_synth.o` and all six starter presets directly under `/presets/Three/`. Reinsert the MicroSD card and rescan plug-ins or reboot the module.
 - **Manual installation:** Copy `three_synth.o` to `/programs/plug-ins/three_synth.o` and copy the six starter `.json` presets from `presets/` into `/presets/Three/` on the MicroSD card, then rescan plug-ins or reboot the module.
 
 ---
