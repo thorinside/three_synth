@@ -40,7 +40,7 @@ make clean            # Remove build/ and plugins/
 
 The packager validates JSON syntax, rejects empty preset sets or exact/case-insensitive filename collisions, checks ZIP CRC integrity, and confirms byte-for-byte fidelity against the source `.o` and preset files.
 
-`.github/workflows/release.yml` (**Verify and release**) runs on `ubuntu-latest` for branch pushes, `v*` tag pushes, pull requests, and manual `workflow_dispatch` runs:
+`.github/workflows/release.yml` (**Verify and release**) runs on `ubuntu-latest` in [`thorinside/three_synth`](https://github.com/thorinside/three_synth) for branch pushes, `v*` tag pushes, pull requests, and manual `workflow_dispatch` runs:
 
 - **`verify` job:** Checks out with recursive submodules, installs the ARM Linux toolchain and check tools (`gcc-arm-none-eabi`, `libnewlib-arm-none-eabi`, `libstdc++-arm-none-eabi-dev`, `cppcheck`, `unzip`), runs `make ci` and `make package`, verifies the archive and extracted ELF object, and uploads `build/three_synth.zip` as artifact `three-synth-package`.
 - **`release` job (`v*` tags only):** Downloads `three-synth-package`, validates semver tags (`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`), marks hyphenated tags as `--prerelease` (and stable tags as `--latest`), and publishes a GitHub Release attaching `build/three_synth.zip` with `.github/release-notes.md`.

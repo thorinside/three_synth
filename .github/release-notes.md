@@ -26,4 +26,4 @@
 3. Reinsert the MicroSD card and rescan plug-ins or reboot the module.
 4. Load **Three** as an algorithm or open any starter preset from `/presets/Three/` in the disting NT preset menu.
 
-See `README.md` for full parameter tables, CV/Gate + MIDI routing details, and patch recipes.
+See [README.md](https://github.com/thorinside/three_synth/blob/main/README.md) in [thorinside/three_synth](https://github.com/thorinside/three_synth) for full parameter tables, CV/Gate + MIDI routing details, and patch recipes.
